@@ -35,6 +35,9 @@ RUN apk upgrade --no-cache && apk add --no-cache bash curl jq gettext-envsubst c
     addgroup -g 1000 fuseki && adduser -D -u 1000 -G fuseki fuseki && mkdir -p "$FUSEKI_BASE" && chown fuseki:fuseki "$FUSEKI_BASE"
 COPY --from=builder ${JENA_HOME} ${JENA_HOME}
 COPY --from=builder ${FUSEKI_HOME} ${FUSEKI_HOME}
+# Keep a reference outside the volume so the fallback loader can recognize
+# unmodified image settings without guessing from an arbitrary assembler.
+COPY config.ttl ${FUSEKI_HOME}/defaults/config.ttl
 COPY config.ttl ${FUSEKI_BASE}/config.ttl
 COPY shiro.ini runtime-options.sh ${FUSEKI_HOME}/
 COPY --chmod=755 entrypoint.sh build.sh spatial-index ${FUSEKI_HOME}/

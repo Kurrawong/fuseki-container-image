@@ -179,6 +179,8 @@ def main(log, resources):
     version = version_match[0] if version_match else 'unreported'
     log.emit('plan', maintenance=skip, loader='xloader' if xloader else mode, workers=threads,
              spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph))
+    from default_service import plan
+    publish = plan(base, ds, cfg, skip=skip, spatial=spatial, text=text)
     records = []
     with tempfile.TemporaryDirectory(prefix='jena-', dir=ENV.get('TMP_DIR') or None) as work:
         tmp = Path(work).resolve()
@@ -268,6 +270,12 @@ def main(log, resources):
                'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
     name = ('maintenance-'+run if skip else 'generation')+'.json'
     atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))
+    if publish:
+        try:
+            publish()
+        except Exception:
+            (ds/name).unlink()  # Registration failed; don't report a completed fallback build.
+            raise
     log.emit('receipt_written', kind='maintenance' if skip else 'generation')
 
 

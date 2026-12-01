@@ -12,12 +12,13 @@
 For example, after the [offline build](loader.md), use the same image, base and assembler:
 
 ```sh
+IMAGE=ghcr.io/kurrawong/fuseki:6.3.0-0
 docker run --rm --name my-fuseki -p 127.0.0.1:3030:3030 \
   -v my-base:/fuseki -v "$PWD/examples/config.ttl:/site.ttl:ro" \
-  -e ASSEMBLER=/site.ttl -e ADMIN_PASSWORD -e FUSEKI_DATASET_INFO=true my-fuseki
+  -e ASSEMBLER=/site.ttl -e ADMIN_PASSWORD -e FUSEKI_DATASET_INFO=true "$IMAGE"
 ```
 
-Here `ADMIN_PASSWORD` must already be set and exported. If you normally use automatic configuration discovery, **leave `ASSEMBLER` unset**. No inputs mount, loader rerun, daemon, proxy, external assets or server internet access are needed. In Compose add `FUSEKI_DATASET_INFO: "true"` to the server service's `environment` and `docker compose up -d` that service. To turn it off, remove the variable or set it to `"false"`, then recreate. Restarting an unchanged Docker container won't change its environment. Only lowercase `true` and `false` are accepted; unset/empty means off. The switch has no effect on offline commands.
+Here `ADMIN_PASSWORD` must already be set and exported. Keep your existing [configuration mode](runtime.md); enabling this view does not change service discovery. No inputs mount, loader rerun, daemon, proxy, external assets or server internet access are needed. In Compose add `FUSEKI_DATASET_INFO: "true"` to the server service's `environment` and `docker compose up -d` that service. To turn it off, remove the variable or set it to `"false"`, then recreate. Restarting an unchanged Docker container won't change its environment. Only lowercase `true` and `false` are accepted; unset/empty means off. The switch has no effect on offline commands.
 
 If Fuseki serves under a context prefix, append `/$/dataset-info` to that prefix. A downstream `--ui` or persistent `webapp/` keeps its own entry document: use the direct URL or add a relative `./$/dataset-info` link in that application's deployment. Nothing is installed into the base/webapp on startup. Turning the module off removes its servlet and stock UI link even when reusing the volume; existing loader receipts are neither removed nor published.
 

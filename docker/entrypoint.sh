@@ -2,13 +2,12 @@
 
 set -efu
 
-# The loader owns its JSONL lifecycle, including runtime options and the same base lock.
-case ${1:-serve} in build|load) shift; exec "$FUSEKI_HOME/build.sh" "$@" ;; esac
-. "$FUSEKI_HOME/runtime-options.sh"
 mode=${1:-serve}
 if [ "$#" -gt 0 ]; then shift; fi
 case "$mode" in
-  serve|build|load|spatial-index) ;;
+  # The loader owns its JSONL lifecycle, runtime options and base lock.
+  build|load) exec "$FUSEKI_HOME/build.sh" "$@" ;;
+  serve|spatial-index) ;;
   *) echo 'Usage: entrypoint.sh [serve|build|load|spatial-index]' >&2; exit 2 ;;
 esac
 # Lock the shared base inode, not a path inside the replaceable dataset. fd 9
@@ -16,15 +15,25 @@ esac
 exec 9<"$FUSEKI_BASE"
 flock -n 9 || { echo "FUSEKI_BASE is in use: $FUSEKI_BASE" >&2; exit 1; }
 if [ "$mode" = spatial-index ]; then exec "$FUSEKI_HOME/spatial-index" "$@"; fi
+FUSEKI_RUNTIME_ROLE=serve
+. "$FUSEKI_HOME/runtime-options.sh"
 if [ -n "${ASSEMBLER:-}" ]; then
     case "$ASSEMBLER" in /*) ;; *) ASSEMBLER="$FUSEKI_BASE/$ASSEMBLER" ;; esac
     ASSEMBLER=$(realpath -e "$ASSEMBLER")
     export ASSEMBLER
     cd "$(dirname "$ASSEMBLER")"
+    set -- "--config=$ASSEMBLER" "$@"
 else
     cd "$FUSEKI_BASE"
+    # Empty bind mounts don't get Docker's named-volume copy of config.ttl.
+    if [ ! -e config.ttl ]; then python3 -B "$FUSEKI_HOME/loader/default_service.py"; fi
+    # Jena's Admin module discovers configuration/, not global settings in
+    # config.ttl. Load only the known *server-only* file on a plain start;
+    # never turn a user's assembler or forwarded CLI options into a conflict.
+    if [ "$#" -eq 0 ] && cmp -s config.ttl "$FUSEKI_HOME/defaults/config.ttl"; then
+        set -- "--config=$FUSEKI_BASE/config.ttl"
+    fi
 fi
-if [ -n "${ASSEMBLER:-}" ]; then set -- "--config=$ASSEMBLER" "$@"; fi
 
 # Materialize the runtime Shiro configuration from the application source on
 # every start so source-managed credential and policy updates take effect.

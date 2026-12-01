@@ -1,4 +1,5 @@
 #!/bin/sh
 set -efu
+FUSEKI_RUNTIME_ROLE=spatial-index
 . "$FUSEKI_HOME/runtime-options.sh"
 exec "${JAVA_HOME}/bin/java" $JVM_ARGS -cp "$FUSEKI_HOME/fuseki-server.jar:$FUSEKI_HOME/lib/*" com.zazuko.spatialindexer.SpatialIndexer "$@"
