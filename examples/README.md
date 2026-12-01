@@ -1,5 +1,7 @@
 # Load files and serve them with Compose
 
+Choosing an access policy? See the [worked Fuseki assembler and Shiro examples](access/README.md).
+
 From `examples/` on a Linux Docker host, build the sample park catalogue. To use your own files instead, set `INPUT` to their absolute directory. Always use a **fresh** state directory; never load into a database someone is querying.
 
 ```sh
