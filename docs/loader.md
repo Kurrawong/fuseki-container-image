@@ -65,7 +65,13 @@ The image does not remove backups, switch your mounts back, or restart the servi
 
 <details><summary>What the run receipt records and what to back up</summary>
 
-`$DATASET/generation.json` is the completion marker: UUID `run_id`, UTC completion time, effective dataset, assembler path and SHA-256, input source paths, decoded SHA-256/size and syntax, graph, loader mode/threads, index settings and version information. Successful maintenance writes a separate `maintenance-UUID.json` without replacing load provenance. For snapshots, copy the **whole stopped database** and any external indexes/assembler, not just the receipts. Pin the image digest separately for deployment provenance.
+`$DATASET/generation.json` is the completion marker. It records the run UUID, UTC completion time, effective dataset, assembler path and SHA-256, graph, loader mode/threads, index settings and version information. Fresh builds use `receipt_version: 2`: `input_count`, `total_decoded_bytes`, `input_preview` and `input_manifest: "generation-inputs.jsonl"` replace the old inline `inputs` array.
+
+For full provenance, read `$DATASET/generation-inputs.jsonl` one JSON object per line. Rows are in discovery order (sorted source paths): `input_id` starts at 1, `source` is the original path, `syntax` is its RDF format, and `decoded_bytes` and `sha256_decoded` describe the source after optional gzip decompression, **before** RIOT normalization or graph rewriting. The preview is the first rows, stopping before either 32 rows or 64 KiB would be exceeded (sum of compact, ASCII-escaped JSON row sizes, excluding newlines). Do not treat the preview as the full list unless its length matches `input_count`.
+
+After scratch cleanup the loader installs the manifest, then the marker, each by atomic replacement. A handled failure installing the marker or registering the service rolls back newly published provenance. A crash between replacements can leave a manifest without a marker: it is **not** proof of completion. Check the run's exit status before promotion. Successful maintenance writes a separate v1 `maintenance-UUID.json` and leaves both generation files unchanged. Existing v1 and unversioned generations keep their inline `inputs`.
+
+For snapshots, copy the **whole stopped database** and any external indexes/assembler, not just the receipts. Pin the image digest separately for deployment provenance.
 
 </details>
 

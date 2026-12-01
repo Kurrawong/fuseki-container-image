@@ -49,7 +49,15 @@ run_id=$(jq -sr '.[-1].run_id' "$capture/events")
 docker run --rm "${mounts[@]}" --entrypoint cat "$image" "$store/generation.json" |
   jq -e --arg run_id "$run_id" --arg sha "$(sha256sum testdata/config-geosparql.ttl | cut -d' ' -f1)" '
     .run_id == $run_id and (.jena | length > 0) and .assembler_sha256 == $sha and
-    ([.inputs[].source] | sort == ["/rdf/data-geosparql.ttl", "/rdf/persisted quads.nq.gz"])
+    .receipt_version == 2 and .input_count == 2 and (has("inputs") | not) and
+    .input_manifest == "generation-inputs.jsonl" and
+    .total_decoded_bytes == ([.input_preview[].decoded_bytes] | add) and
+    ([.input_preview[].source] == ["/rdf/data-geosparql.ttl", "/rdf/persisted quads.nq.gz"])
+  '
+docker run --rm "${mounts[@]}" --entrypoint cat "$image" "$store/generation-inputs.jsonl" |
+  jq -se --arg ttl "$(sha256sum testdata/data-geosparql.ttl | cut -d' ' -f1)" \
+         --arg nq "$(sha256sum testdata/persisted.nq | cut -d' ' -f1)" '
+    map(.input_id) == [1, 2] and map(.sha256_decoded) == [$ttl, $nq]
   '
 # Check offline artifacts before Fuseki can create its own empty indexes.
 docker run --rm "${mounts[@]}" --entrypoint sh "$image" -ec '

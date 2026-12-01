@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 MAX_BYTES = 256 * 1024
 MAX_ENTRIES, MAX_HISTORY, MAX_INPUTS = 256, 8, 32
+PREVIEW_BYTES = 64 * 1024
+V2_INPUT_FIELDS = ('input_count', 'total_decoded_bytes', 'input_preview', 'input_manifest')
 UUID = r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}'
 HASH = r'[0-9a-f]{64}'
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -121,9 +123,35 @@ def index_settings(r, version):
     return out
 
 
+def project_row(row):
+    return {'source_file': filename(row['source']), 'decoded_bytes': integer(row['decoded_bytes']),
+            'syntax': checked(row['syntax'], r'Turtle|TriG|N-Quads|N-Triples|RDF/XML'),
+            'sha256_decoded': checked(row['sha256_decoded'], HASH)}
+
+
+def project_v2_inputs(r):
+    if r['skip_load'] or 'inputs' in r or r['input_manifest'] != 'generation-inputs.jsonl':
+        raise ValueError()
+    count, total = integer(r['input_count']), integer(r['total_decoded_bytes'])
+    preview = r['input_preview']
+    if not count or type(preview) is not list or len(preview) > min(count, MAX_INPUTS):
+        raise ValueError()
+    size = 0
+    for ordinal, row in enumerate(preview, 1):
+        if integer(row['input_id']) != ordinal or type(row['source']) is not str:
+            raise ValueError()
+        size += len(json.dumps(row, ensure_ascii=True, separators=(',', ':')))
+    rows = [project_row(row) for row in preview]
+    subtotal = sum(row['decoded_bytes'] for row in rows)
+    truncated = count > len(rows)
+    if size > PREVIEW_BYTES or subtotal > total or (not truncated and subtotal != total):
+        raise ValueError()
+    return dict(input_count=count, total_decoded_bytes=total, inputs=rows, inputs_truncated=truncated)
+
+
 def project(r, store, config, current_hash, maintenance_id):
     version = integer(r['receipt_version']) if 'receipt_version' in r else None
-    if version not in (None, 1):
+    if version not in (None, 1, 2) or (version != 2 and any(k in r for k in V2_INPUT_FIELDS)):
         raise ValueError()
     if r['dataset'] != store:
         return {'status': 'recorded store does not match'}
@@ -155,13 +183,16 @@ def project(r, store, config, current_hash, maintenance_id):
     for key in ('stats', 'compressed_export'):
         out[key] = boolean(r[key])
     out.update(index_settings(r, version))
+    if not out['threads']:
+        raise ValueError()
+    if version == 2:
+        out.update(project_v2_inputs(r))
+        return out
     inputs = r['inputs']
-    if type(inputs) is not list or (skip and inputs) or (not skip and not inputs) or out['threads'] == 0:
+    if type(inputs) is not list or (skip and inputs) or (not skip and not inputs):
         raise ValueError()
     out['input_count'] = len(inputs)
-    out['inputs'] = [{'source_file': filename(i['source']), 'decoded_bytes': integer(i['decoded_bytes']),
-                      'syntax': checked(i['syntax'], r'Turtle|TriG|N-Quads|N-Triples|RDF/XML'),
-                      'sha256_decoded': checked(i['sha256_decoded'], HASH)} for i in inputs[:MAX_INPUTS]]
+    out['inputs'] = [project_row(row) for row in inputs[:MAX_INPUTS]]
     if len(inputs) > MAX_INPUTS:
         out['inputs_truncated'] = True
     return out

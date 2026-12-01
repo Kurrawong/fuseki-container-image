@@ -63,6 +63,8 @@ Missing, mismatched, unreadable, oversized or invalid receipts yield an explicit
 
 **A receipt describes then, not now.** These observations cannot establish that no one subsequently changed the data, updated an index, ran unrecorded maintenance/compaction, or deleted an export. They do not certify backup completeness or recoverability. Use the live SPARQL service and your operational backup/restore checks for those questions.
 
+For a fresh v2 generation the reader takes `input_count`, `total_decoded_bytes` and the embedded `input_preview` from `generation.json`. It returns the preview as redacted `inputs`, with `inputs_truncated` true when the count exceeds the preview length. The preview is a prefix capped at 32 rows and 64 KiB of compact ASCII-escaped JSON row bytes (excluding newlines). The reader checks that `input_manifest` is exactly `generation-inputs.jsonl` but never opens it or verifies its contents. A manifest alone is not a generation receipt. Unversioned and v1 receipts, including maintenance, still use inline `inputs` under the same read limits.
+
 The list samples at most 128 registry entries. Details sample at most 32 endpoints, 32 inputs per receipt, 256 directory entries and eight maintenance files. Truncated collections are marked; an oversized receipt (>256 KiB) is not parsed. Explicit config hashing stops at 1 MiB. File lookups reject symlinks at every component and read only pinned regular files. A detail request may run a short-lived isolated Python reader (no shell or inherited environment): two concurrent readers, three-second process deadline, 192 KiB projected JSON limit. The list never scans stores. An unavailable or busy reader leaves live status usable. Responses are not cached.
 
 </details>

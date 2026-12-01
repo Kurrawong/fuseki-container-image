@@ -123,7 +123,9 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
         self.assertEqual('query', detail['endpoints'][0]['operation'])
         g = detail['generation']
         self.assertEqual('recorded', g['status'])
-        self.assertEqual(1, g['receipt_version'])
+        self.assertEqual(2, g['receipt_version'])
+        self.assertEqual(2, g['input_count'])
+        self.assertEqual(sum(row['decoded_bytes'] for row in g['inputs']), g['total_decoded_bytes'])
         self.assertIsNotNone(g['spatial_index'])  # effective build result, not an inferred assembler wrapper
         for key in ('text_enabled', 'stats', 'compressed_export'):
             self.assertIs(True, g[key])
@@ -131,6 +133,7 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
         self.assertEqual('https://example.org/test', g['triples_graph'])
         self.assertEqual({'catalog.nq','park.ttl'}, {r['source_file'] for r in g['inputs']})
         self.assertTrue(detail['maintenance'][0]['skip_load'])
+        self.assertEqual(1, detail['maintenance'][0]['receipt_version'])
         self.assertNotEqual(g['run_id'], detail['maintenance'][0]['run_id'])
         html = self.get(ROUTE+'?service=/ds')[1]
         self.assertIn(g['run_id'].encode(), html)

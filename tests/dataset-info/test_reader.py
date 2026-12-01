@@ -75,6 +75,37 @@ class Projection(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertEqual(self.install(**{**v1, **invalid})['status'], 'invalid or unreadable receipt')
 
+    def test_v2_summary_without_manifest_access(self):
+        row = dict(self.record.pop('inputs')[0], input_id=1, source='/private/<SECRET>')
+        fields = {'receipt_version': 2, 'configured_text_directory': None, 'input_count': 50_000,
+                  'total_decoded_bytes': 90_000, 'input_manifest': 'generation-inputs.jsonl', 'input_preview': [row]}
+        manifest = self.store / fields['input_manifest']
+        for kind in ('absent', 'malformed', 'oversized', 'symlink'):
+            with self.subTest(kind=kind):
+                if kind == 'malformed':
+                    manifest.write_bytes(b'not json')
+                elif kind == 'oversized':
+                    manifest.write_bytes(b'x' * (reader.MAX_BYTES + 1))
+                elif kind == 'symlink':
+                    manifest.unlink()
+                    manifest.symlink_to(self.config)
+                g = self.install(**fields)
+                self.assertEqual((g['status'], g['input_count'], g['total_decoded_bytes']), ('recorded', 50_000, 90_000))
+                self.assertTrue(g['inputs_truncated'])
+                self.assertEqual(g['inputs'][0]['source_file'], '[redacted]')
+                self.assertNotIn('SECRET', json.dumps(g))
+        for invalid in ({'input_manifest': '../manifest'}, {'inputs': []}, {'input_count': True},
+                        {'input_count': 0}, {'total_decoded_bytes': -1}, {'total_decoded_bytes': 41},
+                        {'input_count': 1, 'total_decoded_bytes': 43}, {'input_preview': [dict(row, input_id=2)]},
+                        {'input_preview': [dict(row, sha256_decoded='bad')]},
+                        {'input_preview': [dict(row, source='/' + 'é' * 12_000)]},
+                        {'input_preview': [dict(row, input_id=i+1) for i in range(33)]}):
+            with self.subTest(fields=list(invalid)):
+                self.assertEqual(self.install(**{**fields, **invalid})['status'], 'invalid or unreadable receipt')
+        history = self.store / f"maintenance-{self.record['run_id']}.json"
+        history.write_text(json.dumps({**self.record, **fields, 'skip_load': True, 'loader': None, 'graph': None}))
+        self.assertEqual(self.snapshot()['maintenance'][0]['status'], 'invalid or unreadable receipt')
+
     def test_missing_invalid_large(self):
         self.assertEqual('no receipt', self.snapshot()['generation']['status'])
         for data in (b'not JSON', b'{}', b'\xff', b'[' * 5000):

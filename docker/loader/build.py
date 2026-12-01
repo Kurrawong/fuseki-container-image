@@ -14,7 +14,9 @@ import subprocess as sp
 import sys
 import tempfile
 import zlib
+from collections import deque
 from contextlib import ExitStack
+from itertools import islice
 from pathlib import Path
 
 from events import Events, Failure, require
@@ -23,6 +25,8 @@ from settings import inspect
 ENV = os.environ
 FORMATS = {'ttl': 'Turtle', 'nt': 'N-Triples', 'trig': 'TriG', 'nq': 'N-Quads', 'rdf': 'RDF/XML'}
 CHUNK = 1024 * 1024
+MANIFEST = 'generation-inputs.jsonl'
+PREVIEW_ROWS, PREVIEW_BYTES = 32, 64 * 1024
 
 
 def flag(name, default=False):
@@ -94,6 +98,40 @@ def normalize(i, src, ext, tmp, graph, log):
         out.unlink()
         out = quads
     return out, {'input_id': i+1, 'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
+
+
+def ordered_prepare(inputs, tmp, graph, log, threads):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
+        jobs = (pool.submit(prepare, job, tmp, graph, log) for job in enumerate(inputs))
+        pending = deque(islice(jobs, 2 * threads))
+        while pending:
+            yield pending.popleft().result()
+            pending.extend(islice(jobs, 1))
+
+
+def prepare_inputs(inputs, tmp, graph, log, threads, manifest):
+    paths, preview = [], []
+    total = preview_bytes = 0
+    with manifest.open('x', encoding='ascii') as stream:
+        for path, record in ordered_prepare(inputs, tmp, graph, log, threads):
+            line = json.dumps(record, ensure_ascii=True, separators=(',', ':'))
+            stream.write(line + '\n')
+            if len(paths) == len(preview) < PREVIEW_ROWS and preview_bytes + len(line) <= PREVIEW_BYTES:
+                preview.append(record)
+                preview_bytes += len(line)
+            paths.append(path)
+            total += record['decoded_bytes']
+    return paths, dict(input_count=len(paths), total_decoded_bytes=total, input_preview=preview, input_manifest=MANIFEST)
+
+
+def stage_manifest(source, dataset, resources):
+    # Scratch may be on another filesystem. Keep only a private sibling across cleanup.
+    with tempfile.NamedTemporaryFile(dir=dataset, delete=False) as dest:
+        staged = Path(dest.name)
+        resources.callback(staged.unlink, missing_ok=True)
+        with source.open('rb') as stream:
+            shutil.copyfileobj(stream, dest, CHUNK)
+    return staged
 
 
 def atomic(path, writer):
@@ -201,7 +239,7 @@ def main(log, resources):
              spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph))
     from default_service import plan
     publish = plan(base, ds, cfg, skip=skip, spatial=spatial, text=text)
-    records = []
+    summary = {'inputs': []}
     with tempfile.TemporaryDirectory(prefix='jena-', dir=ENV.get('TMP_DIR') or None) as work:
         tmp = Path(work).resolve()
         if not skip:
@@ -209,9 +247,7 @@ def main(log, resources):
             inputs = discover(Path(ENV.get('RDF_DIR') or '/rdf').resolve(), log)
             log.add('files_total', len(inputs))
             log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-                prepared = list(pool.map(lambda j: prepare(j, tmp, graph, log), enumerate(inputs)))
-            paths, records = zip(*prepared)
+            paths, summary = prepare_inputs(inputs, tmp, graph, log, threads, tmp/MANIFEST)
             if xloader:
                 require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'unsafe_xloader_path', 'xloader requires shell-safe dataset and temporary paths')
             log.start('load', files_total=len(paths), files_done=0)
@@ -278,26 +314,30 @@ def main(log, resources):
             log.add('compressed_bytes', (ds/'export.nq.gz').stat().st_size)
         else:
             log.skip('export', 'disabled')
+        if not skip:
+            staged = stage_manifest(tmp/MANIFEST, ds, resources)
         log.start('cleanup')  # private scratch removal may take time or fail
     log.start('receipt')
     # Explicit public schema: do not spill assembler-internal keys into the receipt.
-    receipt = {'receipt_version': 1, 'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
+    receipt = {'receipt_version': 1 if skip else 2, 'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
                'assembler': str(asm) if cfg else None, 'assembler_sha256': cfg.get('assembler_sha256'),
                'configured_text_directory': str(cfg['text']) if 'text' in cfg else None,
-               'inputs': records, 'jena': version, 'python': platform.python_version(), 'graph': graph if not skip and graph else None,
+               **summary, 'jena': version, 'python': platform.python_version(), 'graph': graph if not skip and graph else None,
                'loader_code_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                       for p in Path(__file__).parent.glob('*.py')},
                'skip_load': skip, 'loader': None if skip else ('xloader' if xloader else mode), 'threads': threads,
                'text_enabled': text, 'spatial_index': str(index) if spatial else None, 'srs_uri': srs if spatial else None,
                'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
     name = ('maintenance-'+run if skip else 'generation')+'.json'
-    atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))
-    if publish:
-        try:
+    with ExitStack() as rollback:
+        if not skip:
+            staged.replace(ds/MANIFEST)
+            rollback.callback((ds/MANIFEST).unlink, missing_ok=True)
+        atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))
+        rollback.callback((ds/name).unlink, missing_ok=True)
+        if publish:
             publish()
-        except Exception:
-            (ds/name).unlink()  # Registration failed; don't report a completed fallback build.
-            raise
+        rollback.pop_all()
     log.emit('receipt_written', kind='maintenance' if skip else 'generation')
 
 

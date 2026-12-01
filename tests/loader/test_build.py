@@ -2,6 +2,7 @@
 import datetime
 import fcntl
 import gzip
+import hashlib
 import json
 import os
 import subprocess
@@ -66,11 +67,24 @@ class OfflineBuild(unittest.TestCase):
         self.build(GRAPH=P+'target', STATS='1', COMPRESS='1')
         generation = (self.db/'generation.json').read_bytes()
         run = self.events[0]['run_id']
-        self.assertEqual(json.loads(generation)['run_id'], run)
-        self.assertEqual(len(json.loads(generation)['inputs']), 2)
+        receipt = json.loads(generation)
+        self.assertEqual(receipt['run_id'], run)
+        self.assertEqual(receipt['receipt_version'], 2)
+        self.assertEqual(receipt['input_count'], 2)
+        manifest = (self.db/'generation-inputs.jsonl').read_bytes()
+        rows = [json.loads(line) for line in manifest.splitlines()]
+        self.assertEqual(receipt['input_preview'], rows)
+        for row, source in zip(rows, sorted(self.rdf.glob('a*')), strict=True):
+            decoded = source.read_bytes()
+            if source.suffix == '.gz':
+                decoded = gzip.decompress(decoded)
+            self.assertEqual(row['source'], str(source))
+            self.assertEqual(row['decoded_bytes'], len(decoded))
+            self.assertEqual(row['sha256_decoded'], hashlib.sha256(decoded).hexdigest())
         done = next(e for e in self.events if e.get('stage') == 'preflight' and e['event'] == 'stage_finished')
         self.assertEqual(done['files_done'], 2)
-        self.assertEqual(done['decoded_bytes'], sum(r['decoded_bytes'] for r in json.loads(generation)['inputs']))
+        self.assertEqual(done['decoded_bytes'], sum(r['decoded_bytes'] for r in rows))
+        self.assertEqual(done['decoded_bytes'], receipt['total_decoded_bytes'])
         dump = gzip.decompress((self.db/'export.nq.gz').read_bytes()).decode()
         self.assertIn(f'<{P}original> .', dump)
         self.assertIn(f'"v" <{P}target> .', dump)
@@ -80,6 +94,7 @@ class OfflineBuild(unittest.TestCase):
         self.build(False)
         self.build(SKIP_LOAD='1', STATS='1')
         self.assertEqual(generation, (self.db/'generation.json').read_bytes())
+        self.assertEqual(manifest, (self.db/'generation-inputs.jsonl').read_bytes())
         maintenance = self.events[0]['run_id']
         self.assertNotEqual(run, maintenance)
         maintained = json.loads((self.db/f'maintenance-{maintenance}.json').read_text())
@@ -120,7 +135,7 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual((self.db/'spatial.index').read_text(), 'index\n')
         self.assertTrue(list(self.base.glob('lucene.before-*')))
         receipt = json.loads((self.db/'generation.json').read_text())
-        self.assertEqual(receipt['receipt_version'], 1)
+        self.assertEqual(receipt['receipt_version'], 2)
         self.assertEqual(receipt['spatial_index'], str(self.db/'spatial.index'))
         self.assertEqual(receipt['srs_uri'], P+'srs')
         self.assertEqual(receipt['configured_text_directory'], str(self.base/'lucene'))
@@ -172,6 +187,8 @@ class OfflineBuild(unittest.TestCase):
         (data/'nodes.dat').touch()  # wrapper will fail before touching this stand-in
         receipt = self.db/'generation.json'
         receipt.write_text('original')
+        manifest = self.db/'generation-inputs.jsonl'
+        manifest.write_bytes(b'original rows\n')
         shim = self.base/'spatial-index'
         shim.write_text('#!/bin/sh\nsleep 6\nkill -TERM $$\n')
         shim.chmod(0o755)
@@ -180,6 +197,7 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(self.events[-1]['stage'], 'spatial')
         self.assertEqual(self.events[-1]['child_signal'], 15)
         self.assertEqual(receipt.read_text(), 'original')
+        self.assertEqual(manifest.read_bytes(), b'original rows\n')
         self.assertFalse(list(self.db.glob('maintenance-*.json')))
 
     def test_diagnostic_boundary(self):
