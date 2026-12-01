@@ -1,4 +1,4 @@
-# Run 6.3.0-0 before release
+# Build and run 6.3.0-0 locally
 
 ## Shared setup
 

@@ -4,10 +4,10 @@ Store RDF data and query it with SPARQL using Apache Jena Fuseki. The image star
 
 ## Run the server
 
-Choose a [published image tag](https://github.com/Kurrawong/fuseki-container-image/pkgs/container/fuseki). In a shell with Docker and OpenSSL, run:
+In a shell with Docker and OpenSSL, run:
 
 ```sh
-IMAGE=ghcr.io/kurrawong/fuseki:6.2.0-1
+IMAGE=ghcr.io/kurrawong/fuseki:6.3.0-0
 docker pull "$IMAGE"
 export ADMIN_PASSWORD=$(openssl rand -hex 24)
 docker volume create fuseki-data
@@ -19,9 +19,9 @@ Open **<http://localhost:3030/>** and sign in as `admin`. Run `printf '%s\n' "$A
 
 ## Load your own data
 
-With **6.3.0-0 or later**, the same image can build a database from RDF files before serving it. Follow the [worked load-and-serve example](examples/README.md). Until `6.3.0-0` is published, use the [local image setup](docs/local-quickstarts.md).
+Use the same image to build a database from your RDF files, then serve it. The [load-and-serve example](examples/README.md) walks through both steps and shows how to query the result.
 
 - [Server settings and access control](docs/runtime.md) · [Loader options](docs/loader.md)
-- [Dataset details (read-only)](docs/dataset-info.md)
+- [View dataset details (optional, read-only)](docs/dataset-info.md)
 - [Scheduled reloads and rollback on a VM](examples/systemd/README.md)
 - [6.3.0-0 release notes and upgrade guide](docs/releases/6.3.0-0.md)

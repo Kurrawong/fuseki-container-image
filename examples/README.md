@@ -1,8 +1,8 @@
 # Build a query-only park catalogue and serve it
 
-Run in `examples/` on a Linux Docker host with Compose. From the integrated source,
-`docker build -t ghcr.io/kurrawong/fuseki:6.3.0-0 ../docker` makes the local example image;
-otherwise `export IMAGE=...` to select your unified image. Use the same image for both steps.
+Run in `examples/` on a Linux Docker host with Compose. Both steps use
+`ghcr.io/kurrawong/fuseki:6.3.0-0` by default. To use a [local build](../docs/local-quickstarts.md)
+instead, set `IMAGE` to its tag.
 
 ```sh
 export ADMIN_PASSWORD=$(openssl rand -hex 24)
