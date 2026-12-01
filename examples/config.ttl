@@ -5,14 +5,15 @@ PREFIX geo: <http://jena.apache.org/geosparql#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 
 [] a fuseki:Server .
-<#service> a fuseki:Service ; fuseki:name "ds" ; fuseki:dataset <#text> ;
+<#service> a fuseki:Service ; fuseki:name "ds" ; fuseki:dataset <#spatial> ;
     fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] .
-<#text> a text:TextDataset ; text:dataset <#spatial> ; text:index <#lucene> .
+<#text> a text:TextDataset ; text:dataset <#tdb> ; text:index <#lucene> .
 <#lucene> a text:TextIndexLucene ; text:directory <file:/fuseki/lucene> ;
-    text:entityMap [ a text:EntityMap ; text:defaultField "label" ; text:entityField "uri" ;
-        text:uidField "uid" ; text:graphField "graph" ;
-        text:map ( [ text:field "label" ; text:predicate rdfs:label ] ) ] .
-<#spatial> a geo:geosparqlDataset ; geo:dataset <#tdb> ;
+    text:entityMap <#map> .
+<#map> a text:EntityMap ; text:defaultField "label" ; text:entityField "uri" ;
+    text:uidField "uid" ; text:graphField "graph" ;
+    text:map ( [ text:field "label" ; text:predicate rdfs:label ] ) .
+<#spatial> a geo:geosparqlDataset ; geo:dataset <#text> ;
     geo:spatialIndexFile "/fuseki/spatial.index" ; geo:indexEnabled true ;
     geo:srsUri <http://www.opengis.net/def/crs/OGC/1.3/CRS84> .
 <#tdb> a tdb2:DatasetTDB2 ; tdb2:location "/fuseki/databases/ds" .
