@@ -79,6 +79,8 @@ ARG JAVA_OPTS
 ENV JAVA_OPTS=${JAVA_OPTS}
 ENV ADMIN_PASSWORD="admin"
 
+RUN apk upgrade --no-cache
+
 RUN apk add --no-cache \
         bash \
         # curl used for container health check
