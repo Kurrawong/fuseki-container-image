@@ -19,7 +19,6 @@ require_command docker
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-FUSEKI_BASE_URL="http://localhost:3030"
 SMOKE_DATASET="test-geosparql"
 SMOKE_DATA_FILE="${REPO_ROOT}/testdata/data-geosparql.ttl"
 SMOKE_DATA_GRAPH="https://example.org/smoke-graph"
@@ -41,12 +40,18 @@ if [[ ! -f "${SMOKE_DATA_FILE}" ]]; then
   exit 1
 fi
 
-ping_url="${FUSEKI_BASE_URL}/\$/ping"
-datasets_url="${FUSEKI_BASE_URL}/\$/datasets"
-query_url="${FUSEKI_BASE_URL}/${SMOKE_DATASET}/sparql"
-data_url="${FUSEKI_BASE_URL}/${SMOKE_DATASET}/data?graph=${SMOKE_DATA_GRAPH}"
-
 wait_for_fuseki() {
+  local base=http://localhost:3030 endpoint
+  if [[ ${SMOKE_DYNAMIC_PORT:-0} == 1 ]]; then
+    # Restarting a container can reassign its ephemeral published port.
+    endpoint=$("${SMOKE_COMPOSE[@]}" port fuseki 3030)
+    [[ $endpoint =~ ^127\.0\.0\.1:[0-9]+$ ]] || { echo 'Expected a loopback port' >&2; exit 1; }
+    base="http://$endpoint"
+  fi
+  ping_url="${base}/\$/ping"
+  datasets_url="${base}/\$/datasets"
+  query_url="${base}/${SMOKE_DATASET}/sparql"
+  data_url="${base}/${SMOKE_DATASET}/data?graph=${SMOKE_DATA_GRAPH}"
   echo "Waiting for Fuseki: ${ping_url}"
   local deadline
   deadline=$((SECONDS + SMOKE_TIMEOUT_SECONDS))
