@@ -1,65 +1,77 @@
-# Single-VM immutable input snapshots
+# Reload a dataset on a Linux VM
 
-On a Linux VM with rootful Docker Engine, systemd, curl, flock and GNU coreutils,
-run the following as root from `examples/systemd/`. Provide disk capacity for the
-old TDB2 store, new store, indexes and temporary load files at the same time.
-Preload the unified image; use an immutable digest in production. Only trusted
-operators should control the units, image, configs and host generation directories.
+Use this example to serve a read-only dataset and rebuild it nightly from a new batch of RDF files. The current server stays online during the build; expect a brief outage when switching databases. Keep all store and index paths inside each generation's `/fuseki`.
 
-```sh
-install -d /etc/fuseki-site /srv/fuseki/{releases,inputs} /srv/fuseki/inputs/initial
-install -m 644 ../{config.ttl,shiro.ini} /etc/fuseki-site/
-install -m 644 ../rdf/* /srv/fuseki/inputs/initial/
-ln -s initial /srv/fuseki/inputs/current
-install -m 600 /dev/null /etc/fuseki-site/site.env
-printf 'IMAGE=ghcr.io/kurrawong/fuseki:6.3.0-0\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > /etc/fuseki-site/site.env
-install -m 755 manage /usr/local/sbin/fuseki-manage
-install -m 644 *.service *.timer /etc/systemd/system/
-systemctl daemon-reload
-systemctl start fuseki-reload.service
-systemctl enable fuseki-serve.service
-systemctl enable --now fuseki-reload.timer
+<details><summary>1. Install and start on a fresh VM</summary>
+
+Run as root in **Bash** from `examples/systemd/`. You need rootful Docker Engine, systemd, curl, flock, OpenSSL, GNU coreutils and port 3030 free. Reserve space for two databases, their indexes and scratch files. Use fresh site and release directories; the setup creates the admin credential. Pin an image digest for production.
+
+```bash
+(
+  set -e
+  test ! -e /etc/fuseki-site && test ! -e /srv/fuseki || { echo 'Use fresh site and release directories'; exit 1; }
+  image=ghcr.io/kurrawong/fuseki:6.3.0-0
+  docker pull "$image"
+  install -d /etc/fuseki-site /srv/fuseki/{releases,inputs/initial}
+  install -m 644 ../{config.ttl,shiro.ini} /etc/fuseki-site/
+  install -m 644 ../rdf/* /srv/fuseki/inputs/initial/
+  ln -s initial /srv/fuseki/inputs/current
+  install -m 600 /dev/null /etc/fuseki-site/site.env
+  printf 'IMAGE=%s\nADMIN_PASSWORD=%s\n' "$image" "$(openssl rand -hex 24)" > /etc/fuseki-site/site.env
+  install -m 755 manage /usr/local/sbin/fuseki-manage
+  install -m 644 *.service *.timer /etc/systemd/system/
+  systemctl daemon-reload
+  systemctl start fuseki-reload.service
+  systemctl enable fuseki-serve.service
+  systemctl enable --now fuseki-reload.timer
+)
 ```
 
-Input publishers must finish writing **a new directory**, readable by UID 1000,
-then publish a symlink with a same-filesystem rename, e.g. `ln -s batch2
-/srv/fuseki/inputs/.next && mv -Tf /srv/fuseki/inputs/{.next,current}`. Never
-modify or remove a snapshot while its build is running. The helper resolves the
-link once. Builds take an exclusive reload/rollback lock and always mount a new
-private `/fuseki`; only its `base` directory belongs to UID 1000. The assembler
-and root-owned completion flag stay alongside it. Do not configure any dataset
-or index outside `/fuseki` or mount shared writable storage into these containers.
+Restrict the units, image, site configuration and release directories to trusted operators. The server listens on loopback; use HTTPS for remote access.
 
-The previous query-only server stays up during validation, load and indexing.
-A nonzero build never advances `current`. On success the helper stops the old
-server, atomically replaces `current`, starts the candidate and checks an
-authenticated SPARQL request. Failed readiness switches back to the prior
-release if one exists. This probe checks service availability, not dataset quality;
-add site-specific acceptance checks if needed. Server downtime is confined to
-the switch and any recovery. Don't point writers at a serving release.
+</details>
 
-```sh
-journalctl -u fuseki-reload -u fuseki-serve --since today
+**Check:** `systemctl is-active fuseki-serve` should print `active`; `systemctl list-timers fuseki-reload.timer` shows the next run. If a load fails, inspect `journalctl -u fuseki-reload -u fuseki-serve --since today`. Never mark an incomplete generation ready by hand.
+
+<details><summary>2. Supply a new batch or reload now</summary>
+
+Write all files into a **new** directory (e.g. `/srv/fuseki/inputs/batch2`), readable by UID 1000. Once complete, switch the input link atomically on the same filesystem. Don't change or remove the batch during its build.
+
+```bash
+cd /srv/fuseki/inputs
+ln -s batch2 .next && mv -Tf .next current
+# Otherwise the timer picks it up at its next run:
+systemctl start fuseki-reload.service
 readlink -f /srv/fuseki/current
-ls -ld /srv/fuseki/releases/*
-# Manual rollback: substitute the previous completed generation's basename.
+```
+
+</details>
+
+<details><summary>Recover after a failed switch or roll back</summary>
+
+A failed build leaves the previous selection alone. If the new service cannot answer an authenticated query, the helper switches back when a previous release exists. After interruption check `current`, the journal and `docker ps -a`. Restart `fuseki-serve` or select a known-good, completed generation. If there is none, fix the inputs and rebuild.
+
+```bash
 systemctl stop fuseki-reload.timer
+# Stopping the timer does not cancel a running reload. Wait for it to finish.
+ls -ld /srv/fuseki/releases/*
+# Replace gen.REPLACE with the basename of the completed release to serve.
 systemd-run --wait --collect -p EnvironmentFile=/etc/fuseki-site/site.env \
   /usr/local/sbin/fuseki-manage rollback gen.REPLACE
-# After repairing inputs/config, test before resuming the schedule:
+# After repairing inputs/config, test before resuming nightly reloads:
 systemctl start fuseki-reload.service && systemctl start fuseki-reload.timer
 ```
 
-Stopping the timer does not cancel an active reload: wait for it to finish.
-After a host interruption, inspect `current`, service logs and `docker ps -a`.
-An incomplete generation is diagnostic only; never add its `complete` flag.
-Restart `fuseki-serve` or roll back to a known good completed generation. With
-no prior release, fix the input and rerun reload. Retain previous releases and
-matched image versions for rollback; back up off-host. Only remove individual
-unused, unmounted releases after verifying container ownership; no global cleanup.
+Keep previous releases with matching images; back up off-host. Remove only individual releases confirmed to be unused and unmounted.
 
-### Testing before installation
+</details>
 
-From the repository root, run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh` with a prebuilt image, local rootful Docker, Bash, Python 3, curl and jq (as UID 1000 or root). It uses the real helper, Docker builds of **datasets**, server processes and authenticated queries, but substitutes a private `systemctl` and shortens polling delays. It needs no installed units. Temporary release/site roots, a unique container name and a loopback port keep the test separate from the VM recipe.
+<details><summary>How switching works, custom paths and installation tests</summary>
 
-The helper defaults remain `/srv/fuseki`, `/etc/fuseki-site`, `fuseki-vm`, and port `3030`. For a separate installation, `FUSEKI_RELEASE_ROOT`, `FUSEKI_SITE`, `FUSEKI_CONTAINER`, and `FUSEKI_PORT` override these in the helper only; also update the units' `ConditionPathExists` and `EnvironmentFile` paths when relocating them. Keep `ADMIN_PASSWORD` set: promotion checks an authenticated query before accepting the new service.
+The [helper](manage) resolves the input link once and serializes reloads and rollbacks with an exclusive lock. Each build gets a new private `/fuseki`; only `base/` belongs to UID 1000. The assembler and root-owned completion flag are siblings. Don't share writable stores or indexes across generations. After a successful build, the helper stops the old server, atomically updates `current`, starts the candidate and checks `/ds/query` with `ADMIN_PASSWORD`. This checks availability, not data quality; add site-specific acceptance checks if needed.
+
+The helper defaults to `/srv/fuseki`, `/etc/fuseki-site`, container `fuseki-vm` and port `3030`. Override those with `FUSEKI_RELEASE_ROOT`, `FUSEKI_SITE`, `FUSEKI_CONTAINER` and `FUSEKI_PORT`. Also update the units' `ConditionPathExists` and `EnvironmentFile` paths if relocating them.
+
+From the repository root, test without installing units: `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh`. Use a prebuilt image, rootful Docker, Bash, Python 3, curl and jq as UID 1000 or root. The test uses real builds, servers and authenticated queries but a private `systemctl`, shorter polling delays, temporary directories, a unique container and a loopback port.
+
+</details>

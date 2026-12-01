@@ -1,8 +1,15 @@
 # Query the Queensland address sample
 
-These examples use the repository's [address data](../testdata/data-geosparql.ttl) and [address assembler](../testdata/config-geosparql.ttl), not the small park catalogue. Run the [shared setup](local-quickstarts.md#shared-setup) from the repository root, stop any example using port 3030, and use a new volume. Mount just the data file under `/rdf` so the assembler isn't loaded as input.
+Use the [Queensland address sample](../testdata/data-geosparql.ttl) to try location and text searches. Start the sample once, then run the queries you want in the same shell.
+
+<details><summary>Start the address sample (required)</summary>
+
+From the repository root, use Bash, Docker, OpenSSL, jq, curl and a free port 3030. Mount the [address configuration](../testdata/config-geosparql.ttl) separately from the RDF input.
 
 ```bash
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+export ADMIN_PASSWORD=$(openssl rand -hex 24)
+URL=http://127.0.0.1:3030
 BASE=$(docker volume create)
 site=(-v "$BASE:/fuseki" -v "$PWD/testdata/config-geosparql.ttl:/etc/site/addresses.ttl:ro" -e ASSEMBLER=/etc/site/addresses.ttl)
 # This assembler queries the union of named graphs; put the Turtle triples in one.
@@ -14,12 +21,18 @@ docker run --rm --no-healthcheck "${site[@]}" -e GRAPH=https://example.org/addre
 After success, define this helper. It authenticates each query and prints the rows as JSON:
 
 ```bash
-wait_for_server
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors --retry-max-time 90 "$URL/\$/ping" >/dev/null
 addresses() {
   curl -fsS -u "admin:$ADMIN_PASSWORD" -G "$URL/test-geosparql/sparql" \
     -H 'Accept: application/sparql-results+json' --data-urlencode "query=$1" | jq '.results.bindings'
 }
 ```
+
+If the build fails, leave the server stopped and retry with a fresh volume.
+
+</details>
+
+<details><summary>Find the two addresses inside a polygon</summary>
 
 **Within a user-supplied polygon.** `geof:sfWithin` compares geometry literals. WKT here uses longitude followed by latitude. This polygon selects two addresses:
 
@@ -32,6 +45,10 @@ SELECT DISTINCT ?address WHERE {
 }'
 ```
 
+</details>
+
+<details><summary>Find the four addresses within Australia</summary>
+
 **Within a feature already in the dataset.** With query rewriting enabled in this assembler, use the relation between features. The example Australia polygon contains four sample addresses:
 
 ```bash
@@ -41,6 +58,10 @@ SELECT DISTINCT ?address WHERE {
   ?address a addr:Address ; geo:sfWithin <https://example.org/australia> .
 }'
 ```
+
+</details>
+
+<details><summary>Find the two Australian addresses matching “Drive”</summary>
 
 **Search labels within that feature.** Lucene's `text:query` searches the configured label field; join on the address to apply the geographic condition. Two matching labels contain “Drive”:
 
@@ -52,7 +73,10 @@ SELECT DISTINCT ?address ?label WHERE {
   (?address ?score ?label) text:query (rdfs:label "Drive") .
   ?address geo:sfWithin <https://example.org/australia> .
 }'
-docker stop "$SERVER" && docker volume rm "$BASE"
 ```
 
 See Jena's [GeoSPARQL](https://jena.apache.org/documentation/geosparql/) and [text query](https://jena.apache.org/documentation/query/text-query.html) guides for additional functions and result bindings. Query results alone don't establish which index a query plan used.
+
+</details>
+
+When finished, stop the example with `docker stop "$SERVER"`. To discard **only this sample database**, run `docker volume rm "$BASE"`.
