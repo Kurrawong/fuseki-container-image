@@ -1,12 +1,19 @@
 # Configure a Fuseki server
 
-Use the [server quickstart](../README.md#run-the-server) for a persistent volume and a local sign-in. For a host directory instead, mount it at `/fuseki` and make it writable by UID/GID `1000:1000`. Leave `ASSEMBLER` unset for automatic configuration discovery.
+With no command, the image starts Fuseki on port 3030. A fresh base opens the Admin UI without creating a dataset. Use the [server quickstart](../README.md#run-the-server) for local sign-in.
+
+**Choose how Fuseki finds its services:**
+
+- **Automatic discovery (no `ASSEMBLER`):** Fuseki discovers services under `configuration/`, including admin-managed datasets. With no extra arguments, the entrypoint also selects the **unmodified image `config.ttl`** for its server-wide timeout. It does not select an arbitrary file merely because it is named `config.ttl`. On a fresh base, `build` with no dataset or assembler override loads `/fuseki/databases/ds` and, **only on success**, registers a query service at `/ds/query` for the next no-command start. Merely starting the server or running maintenance never creates this service.
+- **Explicit assembler:** For a custom service name, store, endpoint policy or text/spatial indexes, mount your service assembler and set **the same `ASSEMBLER` for build and serve**. A relative `ASSEMBLER` starts at `FUSEKI_BASE`; both modes then work from the file's directory. `DATASET` alone changes the loader destination, not the server registry. `serve` passes the selected file as `--config`. Put your server-global settings there, and don't duplicate its service names in `configuration/`, which Fuseki still discovers.
+
+The automatic fallback is deliberately narrow: it writes `configuration/ds.ttl` only for the stock or absent global configuration and an unambiguous local destination. It never overwrites definitions, registers custom stores, or re-registers a removed service during `SKIP_LOAD` maintenance. `default_service_conflict` means a configuration tree, mount or existing service state prevents safe registration. Leave it intact and supply your own service assembler.
 
 Only `/$/ping` is public by default. Set a strong `ADMIN_PASSWORD` and use HTTPS for remote access. **Stop the server before loading or indexing its database.**
 
 <details><summary>Select a command or configuration file</summary>
 
-No command starts Fuseki on port 3030; `serve` does the same and passes any following arguments to Fuseki. `build` (alias `load`) runs the [offline loader](loader.md) and exits. `spatial-index --dataset PATH --index FILE [--srs URI]` rebuilds a spatial index on a stopped TDB2 store.
+`serve` explicitly starts the server and passes any following arguments to Fuseki. `build` (alias `load`) runs the [offline loader](loader.md) and exits. `spatial-index --dataset PATH --index FILE [--srs URI]` rebuilds a spatial index on a stopped TDB2 store.
 
 | Path | Purpose |
 |---|---|
@@ -15,9 +22,9 @@ No command starts Fuseki on port 3030; `serve` does the same and passes any foll
 | `/opt/jena` (`JENA_HOME`) | Release command-line tools, also on `PATH` |
 | `/rdf` | Default loader input mount; may be read-only |
 
-The runtime user is 1000:1000. Use an absolute `FUSEKI_BASE` and ensure this user can write it. To preserve automatic configuration discovery, **leave `ASSEMBLER` unset** when starting a normal server. It renders `$FUSEKI_HOME/shiro.ini` to `$FUSEKI_BASE/shiro.ini` mode 0600, copies the optional application `configuration/` tree and starts Fuseki as PID 1. Keep using the `ADMIN_PASSWORD` override for the bundled Shiro policy (the compatibility default `admin` is not suitable for production).
+Use an absolute `FUSEKI_BASE` writable by UID/GID 1000. Docker copies the image's global `config.ttl` (30-second query timeout) into a fresh named volume. A bind mount hides the image file: discovery-mode startup on a completely empty base, or a successful fresh fallback build there, installs the same settings. Existing settings are never replaced. If you customize the global file, select it explicitly to apply it. When forwarding native Fuseki arguments, provide the desired `--timeout` or `--config` yourself.
 
-An explicit `ASSEMBLER` selects `serve --config` or the loader assembler; a relative `ASSEMBLER` is resolved against `FUSEKI_BASE`. Both commands then run from the selected assembler's directory, so relative filesystem settings have a consistent working directory. Without `ASSEMBLER` both run from `FUSEKI_BASE`; `build` looks for `config.ttl` there. Use absolute paths for external mounts. The bundled config contains server-wide settings, not a dataset definition.
+The entrypoint renders `$FUSEKI_HOME/shiro.ini` to `$FUSEKI_BASE/shiro.ini` (0600), copies the optional application `configuration/` tree and starts Fuseki as PID 1. The compatibility password `admin` is not suitable for production.
 
 The optional [Dataset provenance and status](dataset-info.md) Admin UI extension is disabled by default. Only `FUSEKI_DATASET_INFO=true` adds its module to the **server** classpath; the loader and base volume do not need modification.
 
@@ -45,7 +52,7 @@ The entrypoint measures available CPUs (`nproc`, bounded by the cgroup CPU quota
 
 * **Server:** maximum heap is half available RAM, capped at 4 GiB. No fixed initial heap. Active processor count is set from the measured CPU budget.
 * **Loader:** `THREADS` defaults to at most four workers and no more than available CPUs. On small containers it reduces concurrency until each worker has about 256 MiB of heap budget, or just one worker remains. Build JVMs share the CPU budget (rounded up per worker). Each build JVM defaults to half available memory divided by worker count, capped at 4 GiB; this leaves headroom for simultaneous validation JVMs, native memory and mapped files. For larger sequential stages, tune the heap explicitly rather than raising parallelism alone.
-* **Overrides:** `JAVA_OPTS` sets server arguments; it also supplies loader `JVM_ARGS` unless the latter is explicitly set. If only `JVM_ARGS` is set it supplies both. `THREADS` accepts a positive decimal integer. Options replace (rather than append to) automatic JVM flags. Use space-separated individual flags without shell quoting, expansion, or embedded spaces. E.g. `-e THREADS=2 -e JVM_ARGS='-Xmx768m -XX:ActiveProcessorCount=2'`. Size explicit per-JVM heaps for the number of simultaneous workers. Jena CLI tools, including `tdb2.xloader`, inherit `JVM_ARGS`.
+* **Overrides:** `JAVA_OPTS` sets server arguments; it also supplies loader `JVM_ARGS` unless the latter is explicitly set. If only `JVM_ARGS` is set it supplies both. `THREADS` accepts 1–256 (decimal, no leading zero). Options replace (rather than append to) automatic JVM flags. Use space-separated individual flags without shell quoting, expansion, or embedded spaces. E.g. `-e THREADS=2 -e JVM_ARGS='-Xmx768m -XX:ActiveProcessorCount=2'`. Size explicit per-JVM heaps for the number of simultaneous workers. Jena CLI tools, including `tdb2.xloader`, inherit `JVM_ARGS`.
 
 </details>
 
