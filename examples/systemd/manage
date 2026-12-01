@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+set -euo pipefail
+root=/srv/fuseki
+site=/etc/fuseki-site
+service=fuseki-serve.service
+: "${IMAGE:?set IMAGE in site.env}"
+
+serve() {
+  local dir
+  dir=$(realpath -e "$root/current")
+  [[ -f $dir/complete && -d $dir/base ]]
+  exec docker run --rm --name fuseki-vm --stop-timeout 60 \
+    -p 127.0.0.1:3030:3030 -e ADMIN_PASSWORD -e ASSEMBLER=/etc/site/config.ttl \
+    -v "$dir/base:/fuseki" -v "$dir/config.ttl:/etc/site/config.ttl:ro" \
+    -v "$site/shiro.ini:/opt/fuseki/shiro.ini:ro" "$IMAGE"
+}
+select_release() {
+  # Atomic rename on the same filesystem. No live container follows this link.
+  local tmp
+  tmp=$(mktemp -d "$root/.switch.XXXXXXXX")
+  ln -s "$1" "$tmp/current"
+  mv -Tf "$tmp/current" "$root/current"
+  rmdir "$tmp"
+}
+activate() {
+  local dir=$1 old=''
+  [[ -f $dir/complete ]]
+  if [[ -L $root/current ]]; then old=$(realpath -e "$root/current"); fi
+  systemctl stop "$service"
+  select_release "$dir"
+  if systemctl start "$service"; then
+    for ((i=0; i<90; i++)); do
+      if curl -fsS --max-time 2 -u "admin:$ADMIN_PASSWORD" -G http://127.0.0.1:3030/ds/query --data-urlencode 'query=ASK { ?s ?p ?o }' >/dev/null; then return; fi
+      sleep 2
+    done
+  fi
+  systemctl stop "$service"
+  if [[ -n $old ]]; then select_release "$old"; systemctl start "$service"; else rm "$root/current"; fi
+  echo 'New service did not answer; inspect journal and verify previous service' >&2
+  return 1
+}
+if [[ ${1:-} == serve ]]; then serve; fi
+exec 9>"$root/switch.lock"
+flock -n 9 || { echo 'Another reload/switch owns the lock' >&2; exit 1; }
+case ${1:-} in
+  reload)
+    input=$(realpath -e "$root/inputs/current")
+    [[ -d $input ]]
+    release=$(mktemp -d "$root/releases/gen.XXXXXXXX")
+    install -d -m 0700 -o 1000 -g 1000 "$release/base"
+    install -m 0644 "$site/config.ttl" "$release/config.ttl"
+    docker run --rm --no-healthcheck --name "fuseki-build-${release##*/}" \
+      -v "$release/base:/fuseki" -v "$release/config.ttl:/etc/site/config.ttl:ro" \
+      -e ASSEMBLER=/etc/site/config.ttl -v "$input:/rdf:ro" "$IMAGE" build
+    touch "$release/complete"
+    activate "$release" ;;
+  rollback)
+    [[ ${2:-} =~ ^gen\.[a-zA-Z0-9]+$ ]]
+    activate "$root/releases/$2" ;;
+  *) echo 'usage: manage serve | reload | rollback gen.ID' >&2; exit 2 ;;
+esac

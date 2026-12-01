@@ -266,6 +266,14 @@ WHERE {
 
 ## Entrypoints
 
+**No command starts Fuseki**, as before; `serve` selects the server explicitly.
+`build` (alias `load`) is an offline one-shot, not a server startup hook.
+Never run it, or `spatial-index`, on a dataset owned by a running Fuseki.
+See the [worked local deployment](examples/README.md) for triples, quads,
+named graphs, Lucene, GeoSPARQL and Shiro, and the [systemd VM recipe](examples/systemd/README.md)
+for scheduled generation builds, switching and rollback. The full option
+references are [loader](docs/loader.md) and [runtime](docs/runtime.md).
+
 ### Shiro configuration lifecycle
 
 The image stores its Shiro source at `/opt/fuseki/shiro.ini`, outside the
