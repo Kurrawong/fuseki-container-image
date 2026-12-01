@@ -156,7 +156,9 @@ SMOKE_GEOSPARQL_QUERY="$(cat <<'EOF'
 PREFIX geo: <http://www.opengis.net/ont/geosparql#>
 PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
 
-SELECT (COUNT(*) AS ?count)
+# Return a binding only if the spatial predicate is true. COUNT would
+# return one row even if the predicate failed and the count were zero.
+SELECT ?point
 WHERE {
   BIND("POINT (153.13401606 -27.62096167)"^^geo:wktLiteral AS ?point)
   BIND("POLYGON ((152.685242 -27.161808, 152.698975 -27.829361, 153.492737 -27.829361, 153.435059 -27.178912, 152.685242 -27.161808))"^^geo:wktLiteral AS ?polygon)
