@@ -123,7 +123,9 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
         self.assertEqual('query', detail['endpoints'][0]['operation'])
         g = detail['generation']
         self.assertEqual('recorded', g['status'])
-        for key in ('text_enabled', 'geo_configured', 'stats', 'compressed_export'):
+        self.assertEqual(1, g['receipt_version'])
+        self.assertIsNotNone(g['spatial_index'])  # effective build result, not an inferred assembler wrapper
+        for key in ('text_enabled', 'stats', 'compressed_export'):
             self.assertIs(True, g[key])
         self.assertEqual('same file hash', g['assembler_comparison'])
         self.assertEqual('https://example.org/test', g['triples_graph'])

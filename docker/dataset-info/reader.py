@@ -99,7 +99,32 @@ def boolean(value):
     return value
 
 
+def index_settings(r, version):
+    # Legacy receipts stored assembler hints separately from effective arguments.
+    # Only project those historical facts for an actual unversioned receipt.
+    out = dict(text_enabled=boolean(r['text_enabled']), text_backup=filename(r['text_backup']),
+               spatial_index=filename(r['spatial_index']), srs_uri=iri(r['srs_uri']))
+    if version is None:
+        geo = r.get('geo', 'False')
+        if geo not in ('True', 'False'):
+            raise ValueError()
+        out.update(text_directory=filename(r.get('text')), geo_configured=geo == 'True',
+                   configured_spatial_index=filename(r.get('index')), configured_srs=iri(r.get('srs')))
+    else:
+        if any(k in r for k in ('geo', 'text', 'index', 'srs')):
+            raise ValueError()  # mixed legacy/current schemas are ambiguous
+        out['text_directory'] = filename(r['configured_text_directory'])
+        if (out['text_enabled'] and out['text_directory'] is None or
+                out['text_backup'] is not None and not (out['text_enabled'] and r['skip_load']) or
+                out['spatial_index'] is None and r['srs_uri'] is not None):
+            raise ValueError()
+    return out
+
+
 def project(r, store, config, current_hash, maintenance_id):
+    version = integer(r['receipt_version']) if 'receipt_version' in r else None
+    if version not in (None, 1):
+        raise ValueError()
     if r['dataset'] != store:
         return {'status': 'recorded store does not match'}
     run = checked(r['run_id'], UUID)
@@ -110,6 +135,11 @@ def project(r, store, config, current_hash, maintenance_id):
     if utc.utcoffset() != datetime.timedelta(0):
         raise ValueError()
     out = {'status': 'recorded', 'run_id': run, 'utc': utc.isoformat(), 'skip_load': skip}
+    if version is not None:
+        out['receipt_version'] = version
+        if ((r['assembler'] is None and r['assembler_sha256'] is not None) or
+                (skip and (r['loader'] is not None or r['graph'] is not None))):
+            raise ValueError()
     assembler = r['assembler']
     out['assembler_file'] = filename(assembler)
     if assembler is not None:
@@ -117,15 +147,14 @@ def project(r, store, config, current_hash, maintenance_id):
         out['assembler_sha256'] = digest
         out['assembler_comparison'] = ('not comparable' if config != assembler or not current_hash else
                                        'same file hash' if current_hash == digest else 'different file hash')
-    out.update(loader=checked(r['loader'], r'basic|sequential|parallel|phased|light|xloader'), threads=integer(r['threads']),
-               jena=checked(r['jena'], r'Apache Jena RIOT version [0-9.]+(?:-SNAPSHOT)?'),
+    loader = None if version is not None and skip else checked(r['loader'], r'basic|sequential|parallel|phased|light|xloader')
+    out.update(loader=loader, threads=integer(r['threads']),
+               jena=checked(r['jena'], r'unreported|Apache Jena RIOT version [0-9.]+(?:-SNAPSHOT)?'),
                python=checked(r['python'], r'[0-9.]+'), triples_graph=iri(r['graph']),
                loader_code_sha256={k: checked(r['loader_code_sha256'][k], HASH) for k in ('build.py', 'settings.py')})
-    for key in ('text_enabled', 'stats', 'compressed_export'):
+    for key in ('stats', 'compressed_export'):
         out[key] = boolean(r[key])
-    out.update(text_directory=filename(r.get('text')), text_backup=filename(r['text_backup']),
-               geo_configured=r.get('geo') == 'True', configured_spatial_index=filename(r.get('index')),
-               configured_srs=iri(r.get('srs')), spatial_index=filename(r['spatial_index']), srs_uri=iri(r['srs_uri']))
+    out.update(index_settings(r, version))
     inputs = r['inputs']
     if type(inputs) is not list or (skip and inputs) or (not skip and not inputs) or out['threads'] == 0:
         raise ValueError()

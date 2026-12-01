@@ -44,6 +44,37 @@ class Projection(unittest.TestCase):
         self.assertEqual('recorded store does not match', self.install(dataset='/other/store')['status'])
         self.assertEqual('invalid or unreadable receipt', self.install(skip_load=True)['status'])
 
+    def test_legacy_and_v1_generation_and_maintenance(self):
+        def history(**fields):
+            run = str(uuid.uuid4())
+            path = self.store / f'maintenance-{run}.json'
+            path.write_text(json.dumps({**self.record, **fields, 'run_id': run, 'skip_load': True, 'inputs': []}))
+            try:
+                return self.snapshot()['maintenance'][0]
+            finally:
+                path.unlink()
+
+        legacy = dict(geo='True', index='/private/configured.index', spatial_index='/private/effective.index',
+                      srs='urn:configured', srs_uri='urn:effective')
+        for projected in (self.install(**legacy), history(**legacy)):
+            self.assertIs(projected['geo_configured'], True)
+            self.assertEqual(projected['configured_spatial_index'], 'configured.index')
+            self.assertEqual(projected['spatial_index'], 'effective.index')
+            self.assertEqual(projected['configured_srs'], 'urn:configured')
+            self.assertEqual(projected['srs_uri'], 'urn:effective')
+        v1 = dict(receipt_version=1, configured_text_directory=None, spatial_index='/private/effective.index')
+        for projected in (self.install(**v1), history(**v1, loader=None, graph=None)):
+            self.assertEqual(projected['receipt_version'], 1)
+            self.assertEqual(projected['spatial_index'], 'effective.index')
+            self.assertNotIn('geo_configured', projected)  # an explicit SPATIAL override need not have a wrapper
+            self.assertNotIn('configured_srs', projected)
+        self.assertEqual(history(**v1)['status'], 'invalid or unreadable receipt')  # legacy maintenance shape in v1
+        for invalid in ({'receipt_version': True}, {'receipt_version': 2}, {'receipt_version': None},
+                        {'geo': True}, {'index': '/legacy'}, {'text_enabled': 'True'}, {'spatial_index': False},
+                        {'spatial_index': None, 'srs_uri': 'urn:srs'}):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.install(**{**v1, **invalid})['status'], 'invalid or unreadable receipt')
+
     def test_missing_invalid_large(self):
         self.assertEqual('no receipt', self.snapshot()['generation']['status'])
         for data in (b'not JSON', b'{}', b'\xff', b'[' * 5000):
