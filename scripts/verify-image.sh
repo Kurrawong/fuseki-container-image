@@ -27,11 +27,6 @@ env -u USE_XLOADER scripts/build-serve-test.sh
 USE_XLOADER=true scripts/build-serve-test.sh
 timeout -k 30s 15m bash tests/spatial/test-refresh.sh
 IMAGE="$FUSEKI_TEST_IMAGE" timeout -k 30s 15m bash examples/access/smoke.sh
-# The real deployment helper creates UID:GID 1000:1000, mode-0700 stores.
-# Hosted runners need passwordless sudo; don't silently skip on another UID.
-systemd=(timeout -k 30s 20m bash tests/systemd/test-manage.sh)
-if [[ $(id -u) == 0 || $(id -u):$(id -g) == 1000:1000 ]]; then
-  "${systemd[@]}"
-else
-  sudo -n env "FUSEKI_TEST_IMAGE=$FUSEKI_TEST_IMAGE" "${systemd[@]}"
-fi
+# The VM helper puts stores in owned Docker volumes. Its private operator
+# metadata belongs to this caller; do not mask permission regressions with sudo.
+timeout -k 30s 20m bash tests/systemd/test-manage.sh

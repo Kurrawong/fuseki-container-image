@@ -97,6 +97,17 @@ for ((i=0;i<240;i++)); do
 done
 [[ -n $build && $(docker inspect -f '{{.HostConfig.Memory}}' "$build") == $((768*1024*1024)) ]]; wait "$worker"
 first=$(current); live=$(container); query one; [[ $(vols) == 1 ]]
+# Plans contain credentials. Single-file config/Shiro binds must be readable
+# by the image user, but must not expose secrets through their host parent.
+for private in "$root/.managed-v1" "$root/releases/$first"; do
+  [[ $(stat -c '%u:%a' "$private") == "$(id -u):700" ]]
+done
+for secret in plan.json probe.rq; do
+  [[ $(stat -c '%u:%a' "$root/releases/$first/$secret") == "$(id -u):600" ]]
+done
+for bind in config.ttl shiro.ini; do
+  [[ $(stat -c '%u:%a' "$root/releases/$first/$bind") == "$(id -u):644" ]]
+done
 events=$(wc -l < "$root/events"); reject "$manage" rollback gen.Old00001 >> "$root/reload.log" 2>&1
 [[ $(current) == "$first" && $(container) == "$live" && $(wc -l < "$root/events") == "$events" ]]
 code=$(curl -qfsS --noproxy '*' -u probe:test-reader -G "http://127.0.0.1:$FUSEKI_PORT/catalog/query" --data-urlencode "query=$(ask missing)" -H 'Accept: application/sparql-results+json' -o "$root/false.json" -w '%{http_code}')

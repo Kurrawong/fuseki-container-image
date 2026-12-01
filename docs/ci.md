@@ -7,7 +7,7 @@ docker build -t fuseki-ci:local docker/
 FUSEKI_TEST_IMAGE=fuseki-ci:local scripts/verify-image.sh
 ```
 
-The verifier does not build, publish or run Trivy. It pins the local image ID and uses disposable stores and loopback ports. The systemd helper test needs root or UID:GID 1000:1000 for its bind mounts; other users need passwordless `sudo`. It simulates systemctl, not a host service installation.
+The verifier does not build, publish or run Trivy. It pins the local image ID and uses disposable stores and loopback ports. The systemd helper test uses private Docker volumes without `sudo`; its metadata belongs to the user running the test. It simulates systemctl, not a host service installation.
 
 **Behavior gates:** loader and dataset-info unit/HTTP tests; default no-command server on blank storage and after a default build; auth, overrides and Shiro lifecycle; GeoSPARQL smoke after restart; `build` and xloader followed by authenticated queries against persisted triples, quads, text and spatial indexes. CI also exercises the systemd promotion/rollback, spatial refresh, and three access-policy examples against the same image. Any failure or timeout blocks release.
 

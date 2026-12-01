@@ -10,7 +10,7 @@ The timer checks after boot and nightly, but builds only when RDF contents or de
 
 1. Keep the legacy helper, units, exact image, `site.env`, Shiro/assembler and `current` link together. Back up the whole stopped store and any external indexes, or use a verified transaction-consistent backup. Never copy live TDB2 files.
 2. On a **separate VM**, install below into fresh directories. Rebuild from authoritative RDF (or a verified complete RDF export), create the query reader and `probe.rq`, set budgets, and verify known queries and graph counts. Do not enable a second controller of the same unit names on the old host.
-3. Switch traffic only after validation; keep the old read-only VM available for route rollback. Roll back **legacy** generations only with the saved **legacy** helper/units and credentials. Retire old backups/releases manually when no longer needed. For a single VM, schedule downtime, stop/disable the old timer and service with their original units **before** installing replacements; use new roots and restore the old units/helper/env together if reverting.
+3. Switch traffic only after validation; keep the old read-only VM available for route rollback. Roll back **legacy** generations only with the saved **legacy** helper/units and credentials. Retire old backups/releases manually when no longer needed. For a single VM, schedule downtime, stop/disable the old timer and service with their original units, archive the old helper and unit files outside the systemd search path, and reload the daemon **before** installing replacements. Use new empty paths; restore the old units/helper/env together if reverting.
 
 </details>
 
@@ -22,7 +22,16 @@ Run as root in Bash from `examples/systemd/`. Requires local rootful Docker with
 (
   set -eu; umask 077
   root=/srv/fuseki site=/etc/fuseki-site
-  test ! -e "$root" && test ! -e "$site" || { echo 'Use fresh directories'; exit 1; }
+  units=(fuseki-reload.service fuseki-serve.service fuseki-reload.timer)
+  for path in "$root" "$site" /usr/local/sbin/fuseki-manage; do
+    [[ ! -e $path && ! -L $path ]] || { echo "Refusing to replace $path" >&2; exit 1; }
+  done
+  for unit in "${units[@]}"; do
+    path=/etc/systemd/system/$unit
+    [[ ! -e $path && ! -L $path && $(systemctl show -p LoadState --value "$unit") == not-found ]] || {
+      echo "Refusing to replace unit: $unit" >&2; exit 1;
+    }
+  done
   image=ghcr.io/kurrawong/fuseki:6.3.0-0
   docker pull "$image"
   install -d -m 700 "$site" "$root" "$root/releases" "$root/inputs"
@@ -34,10 +43,11 @@ Run as root in Bash from `examples/systemd/`. Requires local rootful Docker with
   sed "s/@PROBE_PASSWORD@/$probe/" probe-shiro.ini > "$site/shiro.ini"
   echo 'ASK { <https://example.org/park> <http://www.w3.org/2000/01/rdf-schema#label> "Riverside park" }' > "$site/probe.rq"
   printf '%s\n' "IMAGE=$image" "ADMIN_PASSWORD=$(openssl rand -hex 24)" PROBE_USER=probe "PROBE_PASSWORD=$probe" \
-    FUSEKI_PROBE_PATH=/ds/query SERVE_MEMORY_MIB=2048 BUILD_MEMORY_MIB=2048 HOST_HEADROOM_MIB=1024 \
+    "FUSEKI_RELEASE_ROOT=$root" "FUSEKI_SITE=$site" FUSEKI_PROBE_PATH=/ds/query \
+    SERVE_MEMORY_MIB=2048 BUILD_MEMORY_MIB=2048 HOST_HEADROOM_MIB=1024 \
     BUILD_SPACE_MIB=2048 DISK_HEADROOM_MIB=2048 > "$site/site.env"
   install -m 755 manage /usr/local/sbin/fuseki-manage
-  install -m 644 *.service *.timer /etc/systemd/system/
+  install -m 644 "${units[@]}" /etc/systemd/system/
   systemctl daemon-reload
   systemctl start fuseki-reload.service
   systemctl enable fuseki-serve.service
@@ -45,7 +55,7 @@ Run as root in Bash from `examples/systemd/`. Requires local rootful Docker with
 )
 ```
 
-Use matching paths in `config.ttl`, the query-only Shiro rule and `FUSEKI_PROBE_PATH`; use a reader that cannot call admin/update endpoints. The helper contacts only its own Docker-published loopback port, without redirects/proxies. If relocating, set absolute `FUSEKI_RELEASE_ROOT`/`FUSEKI_SITE` in `site.env`; change `EnvironmentFile` in **both** units if moving that file. There is no unit start condition: a missing selection fails explicitly. `FUSEKI_CONTAINER` and `FUSEKI_PORT` default to `fuseki-vm` and `3030`. Protect secrets/metadata and the Docker socket; use TLS for external access.
+Use matching paths in `config.ttl`, the query-only Shiro rule and `FUSEKI_PROBE_PATH`; use a reader that cannot call admin/update endpoints. The helper contacts only its own Docker-published loopback port, without redirects/proxies. If relocating, set absolute `root`/`site` paths in the recipe. Before installation, change `EnvironmentFile` in **both** units if moving `site.env`. There is no unit start condition: a missing selection fails explicitly. `FUSEKI_CONTAINER` and `FUSEKI_PORT` default to `fuseki-vm` and `3030`. Protect secrets/metadata and the Docker socket; use TLS for external access.
 
 **Check:** `systemctl is-active fuseki-serve`, `readlink -e /srv/fuseki/current` and `systemctl list-timers fuseki-reload.timer`. See `journalctl -u fuseki-reload -u fuseki-serve --since today` on failure.
 

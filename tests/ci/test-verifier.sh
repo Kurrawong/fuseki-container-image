@@ -20,17 +20,13 @@ case "$1 $2" in
 esac
 MOCK
 printf '#!/bin/bash\necho 1001\n' > bin/id
-cat > bin/sudo <<'MOCK'
-#!/bin/bash
-[[ $1 == -n ]] || exit 1; shift; export simulated_root=1; exec "$@"
-MOCK
+printf '#!/bin/bash\nexit 97\n' > bin/sudo  # must not require host privilege escalation
 cat > bin/check <<'MOCK'
 #!/usr/bin/env bash
 set -eu
 stage=${0##*/}; [[ $FUSEKI_TEST_IMAGE == "$expected" ]]
 case $stage in
   smoke.sh) [[ $IMAGE == "$expected" ]] ;;
-  test-manage.sh) [[ ${simulated_root:-} == 1 ]] ;;
   fuseki-smoke-test.sh) [[ $SMOKE_DYNAMIC_PORT == 1 ]] ;;
   build-serve-test.sh) stage=$stage:${USE_XLOADER:-unset} ;;
 esac
