@@ -1,67 +1,625 @@
-#!/usr/bin/env bash
-set -euo pipefail
-root=${FUSEKI_RELEASE_ROOT:-/srv/fuseki}
-site=${FUSEKI_SITE:-/etc/fuseki-site}
-port=${FUSEKI_PORT:-3030}
-name=${FUSEKI_CONTAINER:-fuseki-vm}
-service=fuseki-serve.service
-: "${IMAGE:?set IMAGE in site.env}"
+#!/usr/bin/env python3
+"""Local rootful Docker/systemd example. Only the switch controller mutates metadata."""
 
-serve() {
-  local dir
-  dir=$(realpath -e "$root/current")
-  [[ -f $dir/complete && -d $dir/base ]]
-  exec docker run --rm --name "$name" --stop-timeout 60 \
-    -p "127.0.0.1:$port:3030" -e ADMIN_PASSWORD -e ASSEMBLER=/etc/site/config.ttl \
-    -v "$dir/base:/fuseki" -v "$dir/config.ttl:/etc/site/config.ttl:ro" \
-    -v "$site/shiro.ini:/opt/fuseki/shiro.ini:ro" "$IMAGE"
-}
-select_release() {
-  # Atomic rename on the same filesystem. No live container follows this link.
-  local tmp
-  tmp=$(mktemp -d "$root/.switch.XXXXXXXX")
-  ln -s "$1" "$tmp/current"
-  mv -Tf "$tmp/current" "$root/current"
-  rmdir "$tmp"
-}
-activate() {
-  local dir=$1 old=''
-  [[ -f $dir/complete ]]
-  if [[ -L $root/current ]]; then old=$(realpath -e "$root/current"); fi
-  systemctl stop "$service"
-  select_release "$dir"
-  if systemctl start "$service"; then
-    for ((i=0; i<90; i++)); do
-      if curl -fsS --max-time 2 -u "admin:$ADMIN_PASSWORD" -G "http://127.0.0.1:$port/ds/query" --data-urlencode 'query=ASK { ?s ?p ?o }' >/dev/null; then return; fi
-      sleep 2
-    done
-  fi
-  systemctl stop "$service"
-  if [[ -n $old ]]; then select_release "$old"; systemctl start "$service"; else rm "$root/current"; fi
-  echo 'New service did not answer; inspect journal and verify previous service' >&2
-  return 1
-}
-if [[ ${1:-} == stop ]]; then exec docker stop -t 60 "$name"; fi
-# Fail before stopping the healthy service or changing current: the readiness
-# probe always requires this credential, even with a custom Shiro policy.
-: "${ADMIN_PASSWORD:?set ADMIN_PASSWORD in site.env}"
-if [[ ${1:-} == serve ]]; then serve; fi
-exec 9>"$root/switch.lock"
-flock -n 9 || { echo 'Another reload/switch owns the lock' >&2; exit 1; }
-case ${1:-} in
-  reload)
-    input=$(realpath -e "$root/inputs/current")
-    [[ -d $input ]]
-    release=$(mktemp -d "$root/releases/gen.XXXXXXXX")
-    install -d -m 0700 -o 1000 -g 1000 "$release/base"
-    install -m 0644 "$site/config.ttl" "$release/config.ttl"
-    docker run --rm --no-healthcheck --name "fuseki-build-${release##*/}" \
-      -v "$release/base:/fuseki" -v "$release/config.ttl:/etc/site/config.ttl:ro" \
-      -e ASSEMBLER=/etc/site/config.ttl -v "$input:/rdf:ro" "$IMAGE" build
-    touch "$release/complete"
-    activate "$release" ;;
-  rollback)
-    [[ ${2:-} =~ ^gen\.[a-zA-Z0-9]+$ ]]
-    activate "$root/releases/$2" ;;
-  *) echo 'usage: manage serve | reload | rollback gen.ID' >&2; exit 2 ;;
-esac
+import base64
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.parse
+from pathlib import Path
+
+E = os.environ
+ROOT = Path(E.get("FUSEKI_RELEASE_ROOT", "/srv/fuseki"))
+SITE = Path(E.get("FUSEKI_SITE", "/etc/fuseki-site"))
+RELEASES = ROOT / "releases"
+REG = ROOT / ".managed-v1"
+UNIT = "fuseki-serve.service"
+FILES = ("config.ttl", "shiro.ini", "probe.rq")
+META = {*FILES, "plan.json", "complete", "verified"}
+TEMP_META = re.compile(r"\.(" + "|".join(re.escape(x) for x in META) + r")\.writing-[a-z0-9_]{8}")
+LOG_LIMIT = ["--log-driver", "local", "--log-opt", "max-size=10m", "--log-opt", "max-file=2"]
+GEN = r"gen\.[0-9a-f]{32}"
+OWNER = "org.apache.jena.example.release-root"
+GENERATION = "org.apache.jena.example.generation"
+# Nonsecret, bounded postmortem context; never persist cmdlines or credentials here.
+ATTEMPT = {}
+
+
+def need(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def cmd(*args, capture=False, **kwargs):
+    return subprocess.run(args, check=True, text=True, stdout=subprocess.PIPE if capture else None, **kwargs).stdout
+
+
+def number(key, default, minimum, maximum):
+    value = int(E.get(key, default))
+    need(minimum <= value <= maximum, f"invalid {key}")
+    return value
+
+
+def canonical(obj):
+    return json.dumps(obj, ensure_ascii=True, separators=(",", ":"), sort_keys=True).encode()
+
+
+def syncdir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def store(path, data):
+    # Don't truncate the previous recovery record on ENOSPC.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.writing-")
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, path)
+        syncdir(path.parent)
+    finally:
+        Path(tmp).unlink(missing_ok=True)
+
+
+def trusted(path, directory=False):
+    s = path.lstat()
+    need(
+        (stat.S_ISDIR if directory else stat.S_ISREG)(s.st_mode)
+        and s.st_uid == os.geteuid()
+        and not s.st_mode & 0o022,
+        f"not operator-owned/non-writable: {path}",
+    )
+    return s
+
+
+def jsonfile(path):
+    trusted(path)
+    return json.loads(path.read_bytes())
+
+
+def identity():
+    path = REG / "owner"
+    trusted(path)
+    value = path.read_text()
+    need(re.fullmatch("[0-9a-f]{32}", value), "invalid installation identity")
+    return value
+
+
+def record(gen):
+    need(
+        re.fullmatch(GEN, gen) and os.path.lexists(REG / gen),
+        "not a registered v1 generation; cannot adopt or roll back a legacy release",
+    )
+    rec = jsonfile(REG / gen)
+    s = trusted(RELEASES / gen, True)
+    need([s.st_dev, s.st_ino] == rec["inode"], "generation directory was replaced")
+    return rec
+
+
+def selected(key):
+    path = ROOT / key
+    if not os.path.lexists(path):
+        return None
+    link = Path(os.readlink(path))
+    gen = link.name
+    need(link == RELEASES / gen, f"foreign {key} link (legacy releases require migration)")
+    record(gen)
+    return gen
+
+
+def point(key, gen):
+    if gen is None:
+        (ROOT / key).unlink(missing_ok=True)
+    else:
+        record(gen)
+        tmp = ROOT / (".link-" + secrets.token_hex(12))
+        tmp.symlink_to(RELEASES / gen)
+        try:
+            os.replace(tmp, ROOT / key)
+        finally:
+            tmp.unlink(missing_ok=True)
+    syncdir(ROOT)
+
+
+def volume(gen):
+    return f"fuseki-{identity()}-{gen}"
+
+
+def volume_info(gen):
+    # `ls` distinguishes absent from a daemon error; never create an absent volume on serve.
+    name = volume(gen)
+    if name not in cmd("docker", "volume", "ls", "-q", "--filter", "name=" + name, capture=True).splitlines():
+        return None
+    v = json.loads(cmd("docker", "volume", "inspect", name, capture=True))[0]
+    labels = v.get("Labels") or {}
+    need(
+        v["Driver"] == "local"
+        and not v["Options"]
+        and labels.get(OWNER) == identity()
+        and labels.get(GENERATION) == gen,
+        "refusing foreign or bind-backed volume " + name,
+    )
+    return v
+
+
+def collect():
+    # Only registry entries count; never enumerate/delete unrelated release directories.
+    need(not (ROOT / "pending.json").exists(), "unresolved cutover; refusing collection")
+    protected = {selected("current"), selected("rollback")}
+    keep = number("KEEP_EXTRA", 0, 0, 20)
+    entries = sorted(REG.glob("gen.*"), key=lambda p: p.lstat().st_mtime_ns, reverse=True)
+    clean = True
+    for entry in entries:
+        gen = entry.name
+        if gen in protected:
+            continue
+        try:
+            d = RELEASES / gen
+            if not os.path.lexists(d):
+                # Interrupted after rmdir but before removing the registry record.
+                need(re.fullmatch(GEN, gen) and not volume_info(gen), "missing directory for managed volume")
+                trusted(entry)
+                entry.unlink()
+                continue
+            record(gen)
+            # No recursive deletion, even of registered dirs. Refuse symlinks,
+            # subdirectories, mount points or unexpected files inside metadata.
+            for p in d.iterdir():
+                need(
+                    (p.name in META or TEMP_META.fullmatch(p.name)) and not os.path.ismount(p),
+                    "foreign content in " + gen,
+                )
+                trusted(p)
+            if (d / "verified").exists() and keep:
+                keep -= 1
+                continue
+            if volume_info(gen):
+                cmd("docker", "volume", "rm", volume(gen))  # daemon refuses in-use volumes
+            for p in d.iterdir():
+                p.unlink()
+            d.rmdir()
+            entry.unlink()
+        except (OSError, ValueError, subprocess.CalledProcessError) as e:
+            clean = False
+            print("Retention left generation untouched or pending retry:", gen, e, file=sys.stderr)
+    return clean
+
+
+def snapshot():
+    inputs = ROOT / "inputs"
+    trusted(inputs, True)
+    src = (inputs / "current").resolve(strict=True)
+    need(src.parent == inputs and src.is_dir(), "expected immutable direct inputs child")
+    h = hashlib.sha256()
+    size = 0
+
+    def fail(exc):
+        raise exc
+
+    # fwalk pins directory descriptors. Never dereference a publisher's symlink
+    # or block on a FIFO substituted between enumeration and open.
+    for path, dirs, names, fd in os.fwalk(src, onerror=fail, follow_symlinks=False):
+        dirs.sort()
+        for name in dirs:
+            need(stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode), "linked input directory")
+        for name in sorted(names):
+            rel = str((Path(path) / name).relative_to(src))
+            need(stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode), "non-regular input: " + rel)
+            with os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd), "rb") as f:
+                s = os.fstat(f.fileno())
+                need(stat.S_ISREG(s.st_mode), "non-regular input: " + rel)
+                digest = hashlib.file_digest(f, "sha256").hexdigest()
+            h.update(canonical([rel, s.st_size, digest]) + b"\n")
+            size += s.st_size
+    return src, h.hexdigest(), size
+
+
+def settings():
+    image = cmd("docker", "image", "inspect", "--format", "{{.Id}}", E["IMAGE"], capture=True).strip()
+    need(re.fullmatch("sha256:[a-f0-9]{64}", image), "image not resolved locally")
+    path = E.get("FUSEKI_PROBE_PATH", "/ds/query")
+    need(re.fullmatch(r"(/[A-Za-z0-9_-]+)+", path), "invalid local query path")
+    name = E.get("FUSEKI_CONTAINER", "fuseki-vm")
+    need(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]+", name), "invalid container name")
+    plan = {
+        "schema": 1,
+        "image": image,
+        "name": name,
+        "port": number("FUSEKI_PORT", 3030, 1, 65535),
+        "path": path,
+        "serve_mib": number("SERVE_MEMORY_MIB", 2048, 256, 1048576),
+        "build_mib": number("BUILD_MEMORY_MIB", 2048, 256, 1048576),
+        "threads": number("BUILD_THREADS", 2, 1, 128),
+        "admin": E["ADMIN_PASSWORD"],
+        "user": E["PROBE_USER"],
+        "password": E["PROBE_PASSWORD"],
+    }
+    need(
+        all(plan[k] and not re.search(r"[\r\n\x00]", plan[k]) for k in ("admin", "user", "password"))
+        and ":" not in plan["user"],
+        "invalid credentials",
+    )
+    need(SITE.is_absolute() and SITE.resolve() == SITE, "site directory must be absolute and not symlinked")
+    trusted(SITE, True)
+    files = {}
+    for name in FILES:
+        trusted(SITE / name)
+        files[name] = (SITE / name).read_bytes()
+    need(0 < len(files["probe.rq"]) <= 65536, "supply a bounded known-answer ASK in probe.rq")
+    return plan, files
+
+
+def load(gen):
+    record(gen)
+    trusted(RELEASES / gen / "complete")
+    return jsonfile(RELEASES / gen / "plan.json")
+
+
+def ready(gen):
+    p = load(gen)
+    for name in FILES:
+        trusted(RELEASES / gen / name)
+    need(volume_info(gen), "missing managed volume: " + gen)
+    cmd("docker", "image", "inspect", "--format", "{{.Id}}", p["image"], capture=True)
+    capacity(p["serve_mib"])
+    return p
+
+
+def capacity(container_mib):
+    reserve = number("HOST_HEADROOM_MIB", 1024, 128, 1048576)
+    total = int(cmd("docker", "info", "--format", "{{.MemTotal}}", capture=True)) // 2**20
+    need(total >= container_mib + reserve, "insufficient host memory budget")
+
+
+def limits(mib):
+    return ["--memory", f"{mib}m", "--memory-swap", f"{mib}m"]
+
+
+RUN = ["docker", "run", "--rm", "--pull=never"]
+
+
+def labels(gen):
+    return ["--label", f"{OWNER}={identity()}", "--label", f"{GENERATION}={gen}"]
+
+
+def mounts(gen):
+    need(volume_info(gen), "missing managed volume")
+    return [
+        "-v",
+        volume(gen) + ":/fuseki",
+        "-v",
+        str(RELEASES / gen / "config.ttl") + ":/etc/site/config.ttl:ro",
+        "-e",
+        "ASSEMBLER=/etc/site/config.ttl",
+    ]
+
+
+def allow_start(gen):
+    if not (ROOT / "pending.json").exists():
+        trusted(RELEASES / gen / "verified")
+        return
+    # During a coordinated switch the controller holds LOCK_EX across start/probe.
+    # After its death (including reboot) don't start an unconfirmed selection.
+    with os.fdopen(os.open(ROOT / "switch.lock", os.O_RDONLY | os.O_NOFOLLOW), "rb") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+    raise ValueError("abandoned cutover intent; run reload to recover before serving")
+
+
+def serve(gen):
+    p = ready(gen)
+    args = [
+        *RUN,
+        "--name",
+        p["name"],
+        *labels(gen),
+        "--stop-timeout",
+        "60",
+        *LOG_LIMIT,
+        *limits(p["serve_mib"]),
+        "-p",
+        f"127.0.0.1:{p['port']}:3030",
+        *mounts(gen),
+        "-v",
+        str(RELEASES / gen / "shiro.ini") + ":/opt/fuseki/shiro.ini:ro",
+        "-e",
+        "ADMIN_PASSWORD",
+        p["image"],
+    ]
+    os.execvpe("docker", args, dict(E, ADMIN_PASSWORD=p["admin"]))  # deliberately no server command
+
+
+def running(gen, p):
+    info = json.loads(
+        cmd("docker", "inspect", "--type", "container", p["name"], capture=True, stderr=subprocess.DEVNULL)
+    )[0]
+    labels = info["Config"]["Labels"]
+    need(
+        labels.get(OWNER) == identity() and labels.get(GENERATION) == gen and info["Image"] == p["image"],
+        "wrong running container",
+    )
+    need(
+        info["State"]["Running"]
+        and info["NetworkSettings"]["Ports"].get("3030/tcp") == [{"HostIp": "127.0.0.1", "HostPort": str(p["port"])}]
+        and any(m.get("Name") == volume(gen) and m["Destination"] == "/fuseki" for m in info["Mounts"]),
+        "wrong service binding or volume; refusing to send credentials",
+    )
+    return info["Id"]
+
+
+def probe(gen, wait=False):
+    p = load(gen)
+    trusted(RELEASES / gen / "probe.rq")
+    query = (RELEASES / gen / "probe.rq").read_text()
+    auth = base64.b64encode((p["user"] + ":" + p["password"]).encode()).decode()
+    deadline = time.monotonic() + (number("PROBE_TIMEOUT_SEC", 90, 1, 600) if wait else 0)
+    while True:
+        conn = http.client.HTTPConnection("127.0.0.1", p["port"], timeout=2)
+        try:
+            running(gen, p)
+            conn.request(
+                "GET",
+                p["path"] + "?" + urllib.parse.urlencode({"query": query}),
+                headers={"Authorization": "Basic " + auth, "Accept": "application/sparql-results+json"},
+            )
+            r = conn.getresponse()
+            body = r.read(65537)
+            if (
+                r.status == 200
+                and r.headers.get_content_type() == "application/sparql-results+json"
+                and len(body) <= 65536
+                and json.loads(body).get("boolean") is True
+            ):
+                return
+        except (OSError, ValueError, AttributeError, http.client.HTTPException, subprocess.CalledProcessError):
+            pass
+        finally:
+            conn.close()
+        if time.monotonic() >= deadline:
+            raise ValueError("local authenticated ASK did not return true: " + gen)
+        time.sleep(0.5)
+
+
+def ctl(action):
+    cmd("systemctl", action, UNIT)
+
+
+def guard_unit(old):
+    # A fresh root must not repurpose an already-running (possibly legacy) unit.
+    state = cmd("systemctl", "show", UNIT, "--property=ActiveState", "--value", capture=True).strip()
+    if state not in ("inactive", "failed"):
+        need(old, "unit is not idle; refusing to switch a foreign service")
+        running(old, load(old))
+
+
+def recover():
+    (REG / "switch-reserve").unlink(missing_ok=True)  # leave room for pointer restoration on ENOSPC
+    f = ROOT / "pending.json"
+    tx = jsonfile(f)
+    old = tx["old"]
+    cur = selected("current")
+    need(cur in (old, tx["new"]), "unexpected current during interrupted cutover")
+    if cur != old:
+        ctl("stop")
+        point("current", old)
+    if old:
+        ctl("start")
+        probe(old, True)
+    point("rollback", tx["rollback"])
+    f.unlink()
+    syncdir(ROOT)
+
+
+def activate(gen):
+    ATTEMPT.update(stage="activate", generation=gen)
+    old = selected("current")
+    previous = selected("rollback")
+    ready(gen)
+    if old == gen:
+        probe(gen)
+        return
+    guard_unit(old)
+    # Write intent before stopping; never collect until old service can be recovered.
+    reserve = REG / "switch-reserve"
+    fd = os.open(reserve, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as fp:
+        need(trusted(reserve).st_nlink == 1, "unexpected switch-reserve hard link")
+        os.posix_fallocate(fp.fileno(), 0, 1024 * 1024)
+        os.fsync(fp.fileno())
+    store(ROOT / "pending.json", canonical({"old": old, "new": gen, "rollback": previous}))
+    try:
+        if old:
+            ctl("stop")
+        point("current", gen)
+        ctl("start")
+        probe(gen, True)
+        store(RELEASES / gen / "verified", b"1\n")
+        point("rollback", old)
+        (ROOT / "pending.json").unlink()
+        syncdir(ROOT)
+    except Exception:
+        if (ROOT / "pending.json").exists():
+            recover()
+        raise
+    finally:
+        reserve.unlink(missing_ok=True)
+
+
+def reload(retention_ok):
+    old = selected("current")
+    p, files = settings()
+    capacity(p["build_mib"] + max(p["serve_mib"], load(old)["serve_mib"] if old else 0))
+    headroom = number("DISK_HEADROOM_MIB", 2048, 1, 2**40)
+    candidate = number("BUILD_SPACE_MIB", 2048, 1, 2**40)
+    src, digest, size = snapshot()
+    p.update(
+        input_sha256=digest,
+        files_sha256={k: hashlib.sha256(v).hexdigest() for k, v in files.items()},
+        helper_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+    )
+    p["fingerprint"] = hashlib.sha256(canonical(p)).hexdigest()
+    if old and load(old)["fingerprint"] == p["fingerprint"]:
+        trusted(RELEASES / old / "verified")
+        probe(old)
+        print("Unchanged and healthy:", old)
+        return
+    need(retention_ok, "unresolved managed storage; inspect journal before building another candidate")
+    if old is None:
+        guard_unit(None)
+    need(shutil.disk_usage(ROOT).free >= headroom * 2**20, "release metadata filesystem below disk headroom")
+    gen = "gen." + secrets.token_hex(16)
+    d = RELEASES / gen
+    d.mkdir(mode=0o700)
+    s = d.stat()
+    ATTEMPT.update(stage="stage", generation=gen, image=p["image"], fingerprint=p["fingerprint"])
+    try:
+        store(REG / gen, canonical({"inode": [s.st_dev, s.st_ino]}))
+    except OSError:
+        if not (REG / gen).exists():
+            d.rmdir()  # no volume created before enrollment
+        raise
+    for name, data in files.items():
+        store(d / name, data)
+        if name != "probe.rq":
+            (d / name).chmod(0o644)  # single-file bind; private parent on host
+    store(d / "plan.json", canonical(p))
+    cmd("docker", "volume", "create", *labels(gen), volume(gen))
+    offline = [
+        *RUN,
+        "--no-healthcheck",
+        "--network=none",
+        "--hostname=localhost",
+        *LOG_LIMIT,
+        *labels(gen),
+        *limits(p["build_mib"]),
+        *mounts(gen),
+    ]
+    usage = cmd(*offline, "--entrypoint", "df", p["image"], "-Pk", "/fuseki", capture=True)
+    free_kib = int(usage.splitlines()[-1].split()[3])
+    prior_bytes = load(old)["built_kib"] * 1024 if old else 0
+    required = headroom * 2**20 + max(candidate * 2**20, size * 8, prior_bytes * 2)
+    need(free_kib * 1024 >= required, f"insufficient candidate/scratch disk space: need {required} free bytes")
+    ATTEMPT["stage"] = "build"
+    print("Building", gen, flush=True)
+    cmd(
+        *offline,
+        "--name",
+        "fuseki-build-" + gen,
+        "-v",
+        str(src) + ":/rdf:ro",
+        "-e",
+        "TMP_DIR=/fuseki",
+        "-e",
+        f"THREADS={p['threads']}",
+        p["image"],
+        "build",
+    )
+    need(snapshot()[:2] == (src, digest), "input changed during build")
+    usage = cmd(*offline, "--entrypoint", "du", p["image"], "-sk", "/fuseki", capture=True)
+    p["built_kib"] = int(usage.split()[0])
+    store(d / "plan.json", canonical(p))
+    store(d / "complete", b"1\n")
+    activate(gen)
+
+
+def main():
+    os.umask(0o077)
+    need(ROOT.is_absolute() and ROOT.resolve() == ROOT, "release root must be absolute and not symlinked")
+    trusted(ROOT, True)
+    trusted(RELEASES, True)
+    action = sys.argv[1] if len(sys.argv) > 1 else ""
+    if not os.path.lexists(REG):
+        need(
+            not any(os.path.lexists(ROOT / k) for k in ("current", "rollback", "pending.json"))
+            and not any(RELEASES.iterdir()),
+            "legacy or unregistered release root: leave it intact and migrate into a fresh root",
+        )
+        need(action != "rollback", "no registered v1 release; legacy rollback requires the legacy helper")
+        if action == "reload":
+            need(
+                E.get("PROBE_USER") and E.get("PROBE_PASSWORD"),
+                "legacy/incomplete site.env: provision a query-reader identity before first deployment",
+            )
+    endpoint = E.get("DOCKER_HOST") if not E.get("DOCKER_CONTEXT") else None
+    if not endpoint:
+        endpoint = cmd("docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}", capture=True).strip()
+    need(endpoint.startswith("unix:///"), "requires local Docker Unix socket")
+    if action in ("check", "serve", "stop"):
+        need((ROOT / "current").is_symlink(), "no selected generation; reload first")
+        trusted(REG, True)
+        gen = selected("current")
+        if action != "stop":
+            allow_start(gen)
+        if action == "check":
+            ready(gen)
+            return
+        if action == "serve":
+            serve(gen)
+        cmd("docker", "stop", "-t", "60", running(gen, load(gen)))
+        return
+    need(action in ("reload", "rollback"), "usage: manage serve | stop | reload | rollback gen.ID")
+    number("PROBE_TIMEOUT_SEC", 90, 1, 600)
+    with os.fdopen(os.open(ROOT / "switch.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "r+") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            raise ValueError("another reload or rollback holds the switch lock") from e
+        REG.mkdir(mode=0o700, exist_ok=True)
+        trusted(REG, True)
+        if not (REG / "owner").exists():
+            need(not any(REG.iterdir()), "missing installation identity")
+            store(REG / "owner", secrets.token_hex(16).encode())
+        if action == "rollback":
+            gen = sys.argv[2]
+            record(gen)
+            trusted(RELEASES / gen / "verified")  # reject foreign targets before recovery or collection
+        if (ROOT / "pending.json").exists():
+            recover()
+        clean = collect()
+        try:
+            if action == "reload":
+                reload(clean)
+            else:
+                activate(gen)
+        except Exception as e:
+            ATTEMPT.update(
+                action=action,
+                failure=type(e).__name__,
+                exit_code=getattr(e, "returncode", None),
+                time=int(time.time()),
+            )
+            print("Deployment failed:", ATTEMPT, file=sys.stderr)
+            raise
+        finally:
+            if not (ROOT / "pending.json").exists():
+                collect()
+            if "failure" in ATTEMPT:
+                try:
+                    store(ROOT / "last-failure.json", canonical(ATTEMPT))
+                except OSError:
+                    print("Cannot save last-failure.json; see journal", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, IndexError, subprocess.CalledProcessError) as e:
+        print("fuseki-manage:", e, file=sys.stderr)
+        sys.exit(1)
