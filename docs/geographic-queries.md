@@ -1,6 +1,6 @@
 # Query the Queensland address sample
 
-These examples use the repository's [address data](../testdata/data-geosparql.ttl) and [address assembler](../testdata/config-geosparql.ttl), not the small park catalogue. Run the [shared setup](../README.md#quickstarts) from the repository root, stop any example using port 3030, and use a new volume. Mount just the data file under `/rdf` so the assembler isn't loaded as input.
+These examples use the repository's [address data](../testdata/data-geosparql.ttl) and [address assembler](../testdata/config-geosparql.ttl), not the small park catalogue. Run the [shared setup](local-quickstarts.md#shared-setup) from the repository root, stop any example using port 3030, and use a new volume. Mount just the data file under `/rdf` so the assembler isn't loaded as input.
 
 ```bash
 BASE=$(docker volume create)
