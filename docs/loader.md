@@ -8,6 +8,8 @@ For a first load, follow the [Compose example](../examples/README.md). Mount you
 
 For spatial-only maintenance after live RDF changes, see [Refresh the spatial index](spatial-refresh.md).
 
+For live progress, failure reasons, diagnostic options and durable job records, see [Recording a build](loader-logging.md).
+
 ## Environment contract
 
 `build` takes no positional arguments. Boolean options accept `1/0`, `true/false`, `yes/no` (case insensitive); unset/empty uses the default.

@@ -1,4 +1,6 @@
 """Run with python3 -m unittest discover -s tests/loader (requires Jena on PATH)."""
+import datetime
+import fcntl
 import gzip
 import json
 import os
@@ -25,10 +27,37 @@ class OfflineBuild(unittest.TestCase):
                             '@prefix g: <http://jena.apache.org/geosparql#> .\n'
                             '[] f:dataset [ g:dataset [ a t:DatasetTDB2; t:location "store" ] ] .')
 
-    def build(self, ok=True, **opts):
-        env = dict(os.environ, FUSEKI_BASE=str(self.base), RDF_DIR=str(self.rdf), THREADS='2', **opts)
-        result = subprocess.run([BUILD], cwd=self.base, env=env, capture_output=True, text=True, check=False)
+    def build(self, ok=True, entry=None, **opts):
+        env = {**os.environ, 'FUSEKI_BASE': str(self.base), 'RDF_DIR': str(self.rdf), 'THREADS': '2', **opts}
+        cmd = [BUILD]
+        if entry:
+            env['FUSEKI_HOME'] = str(BUILD.parent)
+            cmd = [BUILD.parent/'entrypoint.sh', entry]
+        result = subprocess.run(cmd, cwd=self.base, env=env, capture_output=True, text=True, check=False)
         self.assertEqual(result.returncode == 0, ok, result.stderr+result.stdout)
+        self.events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertTrue(all(len(line.encode()) <= 4096 for line in result.stdout.splitlines()))
+        self.assertEqual(len({e['run_id'] for e in self.events}), 1)
+        self.assertEqual([e['seq'] for e in self.events], list(range(1, len(self.events)+1)))
+        self.assertEqual(self.events[0]['event'], 'run_started')
+        self.assertEqual(self.events[-1]['event'], 'run_finished')
+        self.assertEqual(self.events[-1]['outcome'], 'success' if ok else 'failure')
+        self.assertEqual(self.events[-1]['exit_code'], result.returncode)
+        opened = None
+        for event in self.events:
+            self.assertEqual(event['v'], 1)
+            self.assertEqual(datetime.datetime.fromisoformat(event['ts']).utcoffset(), datetime.timedelta())
+            if event['event'] == 'stage_started':
+                self.assertIsNone(opened)
+                opened = event['stage']
+            elif event['event'] in ('stage_finished', 'stage_failed'):
+                self.assertEqual(opened, event['stage'])
+                self.assertGreaterEqual(event['elapsed_ms'], 0)
+                opened = None
+            elif event['event'] == 'stage_skipped':
+                self.assertIsNone(opened)
+        self.assertIsNone(opened)
+        return result
 
     def test_mix(self):
         (self.rdf/"a #!' .ttl.gz").write_bytes(gzip.compress(b'<item> <http://example.org/p> "v" .'))
@@ -36,7 +65,12 @@ class OfflineBuild(unittest.TestCase):
         (self.rdf/'ignored.txt').write_bytes(b'\0bad')
         self.build(GRAPH=P+'target', STATS='1', COMPRESS='1')
         generation = (self.db/'generation.json').read_bytes()
+        run = self.events[0]['run_id']
+        self.assertEqual(json.loads(generation)['run_id'], run)
         self.assertEqual(len(json.loads(generation)['inputs']), 2)
+        done = next(e for e in self.events if e.get('stage') == 'preflight' and e['event'] == 'stage_finished')
+        self.assertEqual(done['files_done'], 2)
+        self.assertEqual(done['decoded_bytes'], sum(r['decoded_bytes'] for r in json.loads(generation)['inputs']))
         dump = gzip.decompress((self.db/'export.nq.gz').read_bytes()).decode()
         self.assertIn(f'<{P}original> .', dump)
         self.assertIn(f'"v" <{P}target> .', dump)
@@ -46,7 +80,12 @@ class OfflineBuild(unittest.TestCase):
         self.build(False)
         self.build(SKIP_LOAD='1', STATS='1')
         self.assertEqual(generation, (self.db/'generation.json').read_bytes())
-        self.assertTrue(list(self.db.glob('maintenance-*.json')))
+        maintenance = self.events[0]['run_id']
+        self.assertNotEqual(run, maintenance)
+        self.assertEqual(json.loads((self.db/f'maintenance-{maintenance}.json').read_text())['run_id'], maintenance)
+        skipped = {e['stage']: e['reason'] for e in self.events if e['event'] == 'stage_skipped'}
+        self.assertEqual(skipped['preflight'], 'skip_load')
+        self.assertEqual(skipped['export'], 'disabled')
 
     def test_xloader(self):
         (self.rdf/'data.nt').write_text(f'<{P}s> <{P}p> "x" .')
@@ -82,6 +121,55 @@ class OfflineBuild(unittest.TestCase):
             (self.rdf/'input.ttl.gz').write_bytes(payload)
             self.build(False)
             self.assertFalse(self.db.exists())
+
+    def test_early_failure(self):
+        fd = os.open(self.base, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            self.build(False, entry='load')
+            self.assertEqual(self.events[-1]['reason'], 'base_busy')
+        finally:
+            os.close(fd)
+        self.build(False, entry='build', THREADS='SECRET-invalid')
+        self.assertEqual(self.events[-1]['stage'], 'options')
+        self.build(False, entry='build', ASSEMBLER='does-not-exist')
+        self.assertEqual(self.events[-1]['stage'], 'configure')
+
+    def test_long_index_failure(self):
+        data = self.db/'Data-0001'
+        data.mkdir(parents=True)
+        (data/'nodes.dat').touch()  # wrapper will fail before touching this stand-in
+        receipt = self.db/'generation.json'
+        receipt.write_text('original')
+        shim = self.base/'spatial-index'
+        shim.write_text('#!/bin/sh\nsleep 6\nkill -TERM $$\n')
+        shim.chmod(0o755)
+        self.build(False, PATH=str(self.base)+':'+os.environ['PATH'], SKIP_LOAD='true', SPATIAL='true', BUILD_PROGRESS_SECONDS='5')
+        self.assertTrue(any(e['event'] == 'stage_progress' and e['stage'] == 'spatial' for e in self.events))
+        self.assertEqual(self.events[-1]['stage'], 'spatial')
+        self.assertEqual(self.events[-1]['child_signal'], 15)
+        self.assertEqual(receipt.read_text(), 'original')
+        self.assertFalse(list(self.db.glob('maintenance-*.json')))
+
+    def test_diagnostic_boundary(self):
+        secret = 'RDF-or-credential-SECRET'
+        (self.rdf/f'{secret}\\nforged.nt').write_text(secret)
+        shim = self.base/'riot'
+        shim.write_text('#!/bin/sh\nif [ "$1" = --version ]; then echo "Apache Jena RIOT version 6.3.0"; exit; fi\n'
+                        'printf "%s\\n" "$CREDENTIAL"; printf "%s\\n" "$CREDENTIAL" >&2; head -c 100000 /dev/zero >&2; exit 17\n')
+        shim.chmod(0o755)
+        opts = {'PATH': str(self.base)+':'+os.environ['PATH'], 'CREDENTIAL': secret}
+        result = self.build(False, **opts)
+        self.assertNotIn(secret, result.stdout+result.stderr)
+        self.assertLess(len(result.stderr), 256)
+        self.assertEqual(self.events[-1]['input_id'], 1)
+        self.assertEqual(self.events[-1]['child_exit'], 17)
+        raw = self.build(False, BUILD_DIAGNOSTICS='raw', **opts)
+        self.assertNotIn(secret, raw.stdout)
+        self.assertIn(secret, raw.stderr)
+        quiet = self.build(False, BUILD_DIAGNOSTICS='quiet', **opts)
+        self.assertEqual(quiet.stderr, '')
+        self.assertFalse(self.db.exists())
 
     def test_refuses_unsafe_index(self):
         (self.rdf/'safe.nt').touch()
