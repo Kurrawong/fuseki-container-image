@@ -20,6 +20,11 @@ RUN mkdir -p /tmp/classes "$FUSEKI_HOME/lib" && \
     javac --release 21 -cp "$FUSEKI_HOME/fuseki-server.jar" -d /tmp/classes /tmp/spatial/SpatialIndexer.java && \
     jar cf "$FUSEKI_HOME/lib/spatial-indexer.jar" -C /tmp/classes . -C /tmp/spatial LICENSE
 
+# Optional Fuseki ServiceLoader module. Only the stock entry document gets a
+# link; the release jar still serves every compiled UI asset unchanged.
+COPY dataset-info/ /tmp/dataset-info/
+RUN cd /tmp/dataset-info && sh package.sh
+
 FROM amazoncorretto:21-alpine3.23
 ARG JENA_VERSION
 ARG JENA_HOME

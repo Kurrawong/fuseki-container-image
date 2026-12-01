@@ -1,17 +1,10 @@
-# Offline build (`build`, alias `load`)
+# Load RDF files into a database
 
-The default command still serves Fuseki. To generate a database instead, **stop the server**, mount a writable Fuseki base and read-only RDF inputs, and pass `build` after the image name. Always use the image entrypoint: it supplies JVM defaults and holds the base-directory lock for the entire run. All processes accessing the same store or indexes must share that base/locking protocol; do not point different base mounts at the same physical store.
+For a first load, follow the [Compose example](../examples/README.md). Mount your inputs at `/rdf`, give the container a fresh writable `/fuseki`, and run `build` (or `load`). Use the same configuration file (`ASSEMBLER`) when serving the result.
 
-```sh
-# The base must be writable by the image's fuseki user (UID 1000).
-docker run --rm -v "$PWD/base:/fuseki" -v "$PWD/input:/rdf:ro" \
-  -e ASSEMBLER=config.ttl -e GRAPH=https://example.org/imported my-fuseki build
-# Recompute statistics and any configured indexes, without reading RDF again:
-docker run --rm -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl \
-  -e SKIP_LOAD=true -e STATS=true my-fuseki build
-```
+**Success:** the command exits successfully and writes `generation.json` inside the dataset directory. **Failure:** don't serve a partial build; fix the input or configuration and retry in a new directory. Never build or reindex a store in use by a server. To replace live data, use the [staged reload recipe](../examples/systemd/README.md).
 
-Use `serve` with the **same assembler** to expose the dataset. Loading on its own does not register a Fuseki service. For zero-risk reloads, build in a *separate* base with separate dataset and index paths, verify `generation.json`, then stop the old service and switch mounts. Do not use `SKIP_LOAD` to append data.
+<details><summary>Choose inputs, graphs, indexes and other loader options</summary>
 
 For spatial-only maintenance after live RDF changes, see [Refresh the spatial index](spatial-refresh.md).
 
@@ -38,16 +31,37 @@ For spatial-only maintenance after live RDF changes, see [Refresh the spatial in
 | `STATS` | Default false. Computes union-graph optimizer statistics via `tdb2.tdbstats` and atomically installs `stats.opt` in the active TDB2 `Data-*` directory. |
 | `COMPRESS` | Default false. Writes a separate gzip-compressed N-Quads export to `$DATASET/export.nq.gz`. Never compresses live TDB or Lucene files. |
 
+</details>
+
+<details><summary>How input and configuration checks work</summary>
+
 ## Validation, indexing and recovery
 
 ARQ reads RDF properties, not text patterns. Use one typed `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a disk `tdb2:location`. A Fuseki service can point at it through `text:dataset` and `geosparql:dataset` wrappers. Multiple stores, text/geo configurations of the same kind, ambiguous paths and broken/cyclic wrapper chains are rejected, even with a dataset override. Use local, self-contained trusted assemblers. Relative filename **literals** use the process working directory; relative **IRIs** resolve per RDF base rules. Use absolute paths if moving the assembler. Give `text:entityMap` a named IRI, not an anonymous node, for Jena's textindexer.
 
 Each worker decompresses and scans the **whole decoded byte stream** for NUL, then runs RIOT in strict, checked streaming mode. Relative input IRIs use the original input file URI. Only private, normalized snapshots are loaded. Original paths (including spaces, quotes or newlines) are never evaluated by a shell. A decoding, syntax or preflight error leaves the target untouched. An ordinary load requires an absent or empty dataset; no implicit overwrite, recursive chmod/chown, or append.
 
+</details>
+
+<details><summary>Rebuild indexes or statistics on a stopped store</summary>
+
+For an existing `base/` with `config.ttl`, stop the server and use its same mount and image:
+
+```sh
+docker run --rm --no-healthcheck -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl \
+  -e SKIP_LOAD=true -e STATS=true ghcr.io/kurrawong/fuseki:6.3.0-0 build
+```
+
+This runs configured maintenance without appending data. Keep the image entrypoint for [store locking and JVM defaults](runtime.md).
+
 A failure *after* preflight may leave an incomplete new store/index: no success receipt is written. Don't serve it. Inspect errors and build again into fresh paths. For text reindex, a separate index previously marked by this loader is renamed to `INDEX.before-UUID` before creating the replacement; the backup is retained (restore it while offline if reindex fails). For an unmanaged separate index, move it aside yourself first. For a co-located Lucene index, configure a new, dedicated directory before reindexing. Never rename or clear the active TDB directory to refresh Lucene. Spatial results are built in a temporary sibling directory before replacement; use a `.index` filename for replacing an existing index in maintenance mode. The image does not prune backups, roll back your mounts, or start a service on failure.
+
+</details>
+
+<details><summary>What the run receipt records and what to back up</summary>
 
 `$DATASET/generation.json` is the completion marker: UUID `run_id`, UTC completion time, effective dataset, assembler path and SHA-256, input source paths, decoded SHA-256/size and syntax, graph, loader mode/threads, index settings and version information. Successful maintenance writes a separate `maintenance-UUID.json` without replacing load provenance. For snapshots, copy the **whole stopped database** and any external indexes/assembler, not just the receipts. Pin the image digest separately for deployment provenance.
 
-## Scoped tests
+</details>
 
-With Jena 6.3.0 `bin` on `PATH`, set `FUSEKI_HOME` to the directory containing the matching `fuseki-server.jar` and run `python3 -m unittest discover -v -s tests/loader`. Tests use disposable directories, the real CLI loaders/text indexer, and a stub only for the spatial command boundary. No Docker cleanup is performed.
+For development tests, see [image verification](ci.md).

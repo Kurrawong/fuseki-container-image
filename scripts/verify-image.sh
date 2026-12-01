@@ -10,6 +10,9 @@ cleanup() {
 trap cleanup EXIT
 docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src "$FUSEKI_TEST_IMAGE" \
   -B -m unittest discover -v -s tests/loader
+docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src "$FUSEKI_TEST_IMAGE" \
+  -B -m unittest discover -v -s tests/dataset-info
+python3 -B scripts/dataset-info-test.py
 scripts/fuseki-shiro-test.sh
 "${compose[@]}" up --no-build --pull never -d
 scripts/fuseki-smoke-test.sh
