@@ -8,9 +8,13 @@ permissions:
   contents: read
 jobs:
   image:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
     uses: ./.github/workflows/image.yml
     with:
-      runner: ubuntu-24.04
+      arch: ${{ matrix.arch }}
   upstream:
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
