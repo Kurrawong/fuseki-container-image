@@ -1,0 +1,4 @@
+# Use an existing artifact: CI and release must exercise exactly the image scanned.
+services:
+  fuseki:
+    image: ${FUSEKI_TEST_IMAGE:?Set the image to verify}
