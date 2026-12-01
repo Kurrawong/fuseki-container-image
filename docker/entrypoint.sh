@@ -61,10 +61,17 @@ if [ -d "${FUSEKI_HOME}/configuration" ]; then
     cp -r "${FUSEKI_HOME}/configuration/." "${FUSEKI_BASE}/configuration/"
 fi
 
+classpath="${FUSEKI_HOME}/fuseki-server.jar:${FUSEKI_HOME}/lib/*"
+case "${FUSEKI_DATASET_INFO:-false}" in
+  true) classpath="$classpath:${FUSEKI_HOME}/optional/dataset-info.jar" ;;
+  false) ;;
+  *) echo 'FUSEKI_DATASET_INFO must be true or false' >&2; exit 2 ;;
+esac
+
 exec \
   "${JAVA_HOME}/bin/java" \
   ${JAVA_OPTS:-} \
   -Xshare:off \
   -Dlog4j.configurationFile="${FUSEKI_HOME}/log4j2.properties" \
-  -cp "${FUSEKI_HOME}/fuseki-server.jar:${FUSEKI_HOME}/lib/*" \
+  -cp "$classpath" \
   org.apache.jena.fuseki.main.cmds.FusekiServerCmd "$@"
