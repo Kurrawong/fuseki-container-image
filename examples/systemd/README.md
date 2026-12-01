@@ -58,6 +58,8 @@ no prior release, fix the input and rerun reload. Retain previous releases and
 matched image versions for rollback; back up off-host. Only remove individual
 unused, unmounted releases after verifying container ownership; no global cleanup.
 
+For spatial-only refresh and a warm cutover behind a proxy, see [Refresh the spatial index](../../docs/spatial-refresh.md).
+
 ### Testing before installation
 
 From the repository root, run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh` with a prebuilt image, local rootful Docker, Bash, Python 3, curl and jq (as UID 1000 or root). It uses the real helper, Docker builds of **datasets**, server processes and authenticated queries, but substitutes a private `systemctl` and shortens polling delays. It needs no installed units. Temporary release/site roots, a unique container name and a loopback port keep the test separate from the VM recipe.

@@ -13,6 +13,8 @@ docker run --rm -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl \
 
 Use `serve` with the **same assembler** to expose the dataset. Loading on its own does not register a Fuseki service. For zero-risk reloads, build in a *separate* base with separate dataset and index paths, verify `generation.json`, then stop the old service and switch mounts. Do not use `SKIP_LOAD` to append data.
 
+For spatial-only maintenance after live RDF changes, see [Refresh the spatial index](spatial-refresh.md).
+
 ## Environment contract
 
 `build` takes no positional arguments. Boolean options accept `1/0`, `true/false`, `yes/no` (case insensitive); unset/empty uses the default.
