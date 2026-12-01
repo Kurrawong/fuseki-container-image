@@ -1,12 +1,21 @@
 # Build and run 6.3.0-0 locally
 
-## Shared setup
+From the repository root, build your checkout and select it for the [Compose example](../examples/README.md). A successful build creates a local tag; nothing is published.
 
-Use Bash on a Linux Docker host with curl, jq, OpenSSL and port 3030 free. From the **repository root**, build the local image and generate a password. Stay in the same shell for the steps below or the [geographic query tutorial](geographic-queries.md).
+## Shared setup
 
 ```bash
 export IMAGE=fuseki-local:6.3.0-0
 docker build -t "$IMAGE" docker/
+```
+
+For Compose, change to `examples/` and follow its instructions in the same shell. To run the park sample without Compose, **stay at the repository root** and follow both steps below.
+
+<details><summary>1. Set up the Docker-only example</summary>
+
+Use Bash, curl, jq, OpenSSL and a free port 3030. Keep this shell open:
+
+```bash
 export ADMIN_PASSWORD=$(openssl rand -hex 24)
 URL=http://127.0.0.1:3030
 wait_for_server() {
@@ -14,6 +23,10 @@ wait_for_server() {
     --retry-max-time 90 "$URL/\$/ping" >/dev/null
 }
 ```
+
+</details>
+
+<details><summary>2. Load and query the park catalogue without Compose</summary>
 
 ## Build the park catalogue, then serve it
 
@@ -38,4 +51,6 @@ docker stop "$SERVER"
 docker volume rm "$BASE"
 ```
 
-For Compose and host directories, follow the [worked example](../examples/README.md).
+If the build fails, don't serve the output. Inspect the error and repeat with a new volume.
+
+</details>
