@@ -98,7 +98,7 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
             status, home = self.get(path)
             self.assertEqual(200, status)
             self.assertIn(b'href="./$/dataset-info"', home)
-            self.assertEqual(stock, re.sub(br' *<nav aria-label="Image extensions".*?\n', b'', home))
+            self.assertEqual(stock, re.sub(br'<!-- dataset-info navigation -->.*?<!-- end dataset-info navigation -->\n', b'', home, flags=re.S))
         asset = re.search(br'<script[^>]*src="\.(.*?)"', stock)[1].decode()
         self.assertEqual(200, self.get(asset)[0])
         self.assertEqual(200, self.get('/ds/query?query=ASK%7B%3Fs%20%3Fp%20%3Fo%7D')[0])
@@ -137,6 +137,10 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
         self.assertNotEqual(g['run_id'], detail['maintenance'][0]['run_id'])
         html = self.get(ROUTE+'?service=/ds')[1]
         self.assertIn(g['run_id'].encode(), html)
+        self.assertIn(b'<h1>Provenance: /ds</h1>', html)
+        for redundant in (b'fuseki version', b'uptime seconds', b'registered count'):
+            self.assertNotIn(redundant, html)
+            self.assertNotIn(redundant, self.get(ROUTE)[1])
         self.assertNotIn(b'<form', html)
         self.assertNotIn(b'<script', html)
         with cfg.open('a') as f: f.write('\n# post-start edit; not the loaded model\n')

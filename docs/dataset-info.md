@@ -1,7 +1,7 @@
 # Dataset provenance and status (optional Admin UI extension)
 
 1. **Turn on:** Set `FUSEKI_DATASET_INFO=true` on the serving container and recreate it with the same base and assembler. No offline loader run is needed.
-2. **Open:** In the stock Admin UI click **Dataset provenance and status**, or visit `http://localhost:3030/$/dataset-info`. Select a service to see its live status alongside any recorded inputs, indexes and maintenance. Missing provenance is shown as unknown, not inferred.
+2. **Open:** On the stock Admin UI’s datasets page, choose **provenance** beside **info** in a dataset’s actions. The button appears only for a dataset with a validated generation or maintenance record. For the full service list, visit `http://localhost:3030/$/dataset-info`. Select a service to see its live status alongside any recorded inputs, indexes and maintenance. Missing provenance is shown as unknown, not inferred.
 3. **Turn off:** Remove the variable (the default), or set it to `false`, and recreate the container. The route and stock link disappear; the volume and receipts are unchanged.
 
 **Admin access only:** The page and JSON require an authenticated Shiro user with the `admin` role. Keep them behind your admin policy and use TLS outside localhost. This view is read-only; it does not change permissions on your SPARQL endpoints.

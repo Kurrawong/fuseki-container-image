@@ -10,9 +10,9 @@ final class InfoPage {
     private static final String[] PAGE = new String(DatasetInfoModule.resource("/page.html"), StandardCharsets.UTF_8).split("<!-- content -->");
     static void write(Map<String,Object> data, PrintWriter out) {
         out.print(PAGE[0]);
-        out.print("<h2>Live status</h2><dl>");
-        data.forEach((k,v) -> { if (!Set.of("services", "generation", "maintenance").contains(k)) field(out,k,v); });
-        out.print("</dl>");
+        if (data.get("service") instanceof String name) {
+            out.print("<p><a href=\"../#/\">Datasets</a> / " + escape(name) + "</p><h1>Provenance: " + escape(name) + "</h1>");
+        } else out.print("<h1>Dataset provenance</h1>");
         if (data.get("services") instanceof List<?> rows) {
             out.print("<h2>Registered services</h2><ul>");
             for (Object row : rows) {
@@ -33,6 +33,12 @@ final class InfoPage {
             out.print("<h2>Recorded maintenance</h2><p>Bounded directory sample, not necessarily the most recent runs.</p>");
             value(out, data.get("maintenance"));
         }
+        if (data.containsKey("service")) {
+            out.print("<details><summary>Live dataset details</summary><dl>");
+            data.forEach((k,v) -> { if (!Set.of("service", "generation", "maintenance", "fuseki_version", "uptime_seconds").contains(k)) field(out,k,v); });
+            out.print("</dl></details>");
+        }
+        if (Boolean.TRUE.equals(data.get("services_truncated"))) out.print("<p>Service list truncated.</p>");
         out.print(PAGE[1]);
     }
     private static void field(PrintWriter out, String key, Object v) {

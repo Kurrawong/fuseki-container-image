@@ -1,7 +1,7 @@
 name: fuseki-worked
 x-runtime: &runtime
   image: ${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
-  environment:
+  environment: &runtime-env
     ASSEMBLER: /etc/site/config.ttl
     ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
   volumes:
@@ -12,6 +12,9 @@ x-runtime: &runtime
 services:
   server:
     <<: *runtime
+    environment:
+      <<: *runtime-env
+      FUSEKI_DATASET_INFO: ${FUSEKI_DATASET_INFO:-false}
     ports: ["127.0.0.1:3030:3030"]
     # Deliberately no command: the image starts Fuseki.
   loader:
