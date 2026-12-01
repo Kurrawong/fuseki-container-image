@@ -1,9 +1,6 @@
 # Fuseki Container Image
 
-- Base Fuseki with Jena Commands
-- GeoSPARQL
-- RDF Delta Fuseki
-- RDF Delta Server
+Fuseki starts by default. The same image includes the Jena CLI, offline TDB2 loaders, GeoSPARQL spatial indexing and Lucene text indexing.
 
 ## Container Image
 
@@ -311,8 +308,6 @@ docker run --rm \
   ghcr.io/kurrawong/fuseki:<version>
 ```
 
-## Adding Fuseki extensions to the classpath
-
 ## Local Development
 
 See [Taskfile.yml](Taskfile.yml) for local development commands.
@@ -323,33 +318,6 @@ Run the complete runtime verification with:
 task fuseki:verify
 ```
 
-## Jena patches/expansions
+## Upgrading Jena
 
-We can build patches for Jena ourselves by developing on a specific version of the Jena source code, and including patches in `/docker/patches`.
-A simple example is the addition of the GeoSPARQL dependency in `/docker/patches/enable-geosparql.diff`.
-
-### Upgrading to a new upstream Jena version
-
-For this repository's current setup, the only required change for a normal upstream bump is:
-
-- update `ARG JENA_VERSION=...` in `docker/Dockerfile`
-
-The GeoSPARQL dependency patch file (`docker/patches/enable-geosparql.diff`) is already applied by `docker/Dockerfile`; it does not need to be edited for normal version bumps.
-
-Then verify locally with:
-
-```
-task fuseki:smoke
-```
-
-The smoke test is deterministic and will fail fast if the image/runtime behaviour changes.
-
-### When you need a Jena source patch
-
-Only follow this path when you need behaviour that is not available in upstream Jena:
-
-- check out the target Jena tag from https://github.com/apache/jena (for example `git checkout jena-5.6.0`)
-- make your changes in Jena source
-- generate a patch with `git diff > my-patch.diff`
-- add the patch to `/docker/patches`
-- apply it from `docker/Dockerfile` in the builder stage (as done for `enable-geosparql.diff`)
+The image uses Apache's binary distributions; no Jena source patch is applied. Update `JENA_VERSION` **and both archive checksum pins** in `docker/Dockerfile`, verifying the archives against Apache's release checksums. Update the worked example image references and run `task fuseki:verify`. See [CI and release checks](docs/ci.md) for the vulnerability gate, scheduled version check and multi-architecture release process.

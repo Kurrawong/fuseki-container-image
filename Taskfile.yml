@@ -52,13 +52,12 @@ tasks:
     cmd: ./scripts/fuseki-shiro-test.sh
 
   fuseki:verify:
-    desc: Build the image and run all runtime verification
+    desc: Build once and exercise the same image as the CI behavioral suite
     cmds:
-      - task fuseki:smoke
-      - task fuseki:shiro:test
+      - docker build -t fuseki-ci:local docker/
+      - FUSEKI_TEST_IMAGE=fuseki-ci:local scripts/verify-image.sh
 
   fuseki:verify:ci:
-    desc: CI variant of full runtime verification
+    desc: Run full runtime verification
     cmds:
-      - task fuseki:smoke:ci
-      - task fuseki:shiro:test
+      - task: fuseki:verify

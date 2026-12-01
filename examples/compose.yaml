@@ -1,6 +1,6 @@
 name: fuseki-worked
 x-runtime: &runtime
-  image: ${IMAGE:-kurrawong/fuseki:6.3.0-0}
+  image: ${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
   environment:
     ASSEMBLER: /etc/site/config.ttl
     ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}

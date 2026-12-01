@@ -8,6 +8,8 @@ cleanup() {
   "${compose[@]}" down -v
 }
 trap cleanup EXIT
+docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src "$FUSEKI_TEST_IMAGE" \
+  -B -m unittest discover -v -s tests/loader
 scripts/fuseki-shiro-test.sh
 "${compose[@]}" up --no-build --pull never -d
 scripts/fuseki-smoke-test.sh

@@ -12,7 +12,7 @@ install -m 644 ../{config.ttl,shiro.ini} /etc/fuseki-site/
 install -m 644 ../rdf/* /srv/fuseki/inputs/initial/
 ln -s initial /srv/fuseki/inputs/current
 install -m 600 /dev/null /etc/fuseki-site/site.env
-printf 'IMAGE=kurrawong/fuseki:6.3.0-0\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > /etc/fuseki-site/site.env
+printf 'IMAGE=ghcr.io/kurrawong/fuseki:6.3.0-0\nADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)" > /etc/fuseki-site/site.env
 install -m 755 manage /usr/local/sbin/fuseki-manage
 install -m 644 *.service *.timer /etc/systemd/system/
 systemctl daemon-reload

@@ -1,7 +1,7 @@
 # Build a query-only park catalogue and serve it
 
 Run in `examples/` on a Linux Docker host with Compose. From the integrated source,
-`docker build -t kurrawong/fuseki:6.3.0-0 ../docker` makes the local example image;
+`docker build -t ghcr.io/kurrawong/fuseki:6.3.0-0 ../docker` makes the local example image;
 otherwise `export IMAGE=...` to select your unified image. Use the same image for both steps.
 
 ```sh
@@ -44,7 +44,7 @@ Equivalent standalone spatial indexing command (offline, after stopping the serv
 use a fresh output file here to leave the configured index intact):
 
 ```sh
-docker run --rm --no-healthcheck -v "$STATE:/fuseki" "${IMAGE:-kurrawong/fuseki:6.3.0-0}" \
+docker run --rm --no-healthcheck -v "$STATE:/fuseki" "${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}" \
   spatial-index --dataset /fuseki/databases/ds --index /fuseki/check.index \
   --srs http://www.opengis.net/def/crs/OGC/1.3/CRS84
 ```

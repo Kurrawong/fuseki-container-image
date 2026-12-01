@@ -27,6 +27,13 @@ jobs:
           docker build --pull -t "$FUSEKI_TEST_IMAGE"
           --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           --label "org.opencontainers.image.revision=$GITHUB_SHA" docker/
+      - name: Match release tag to built Jena version and numeric image revision
+        if: github.event_name == 'release'
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(docker run --rm --entrypoint printenv "$FUSEKI_TEST_IMAGE" JENA_VERSION)
+          [[ $RELEASE_TAG == "$version"-* && ${RELEASE_TAG#"$version"-} =~ ^[0-9]+$ ]]
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: fuseki-ci:local
