@@ -1,5 +1,7 @@
 # Build a query-only park catalogue and serve it
 
+Choosing an access policy? See the [worked Fuseki assembler and Shiro examples](access/README.md).
+
 Run in `examples/` on a Linux Docker host with Compose. Both steps use
 `ghcr.io/kurrawong/fuseki:6.3.0-0` by default. To use a [local build](../docs/local-quickstarts.md)
 instead, set `IMAGE` to its tag.
