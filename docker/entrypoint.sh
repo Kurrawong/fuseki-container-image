@@ -1,6 +1,29 @@
 #!/bin/sh
 
-set -eu
+set -efu
+
+. "$FUSEKI_HOME/runtime-options.sh"
+mode=${1:-serve}
+if [ "$#" -gt 0 ]; then shift; fi
+case "$mode" in
+  serve|build|load|spatial-index) ;;
+  *) echo 'Usage: entrypoint.sh [serve|build|load|spatial-index]' >&2; exit 2 ;;
+esac
+# Lock the shared base inode, not a path inside the replaceable dataset. fd 9
+# stays open across exec, so failed starts and killed containers release it.
+exec 9<"$FUSEKI_BASE"
+flock -n 9 || { echo "FUSEKI_BASE is in use: $FUSEKI_BASE" >&2; exit 1; }
+if [ "$mode" = spatial-index ]; then exec "$FUSEKI_HOME/spatial-index" "$@"; fi
+if [ -n "${ASSEMBLER:-}" ]; then
+    case "$ASSEMBLER" in /*) ;; *) ASSEMBLER="$FUSEKI_BASE/$ASSEMBLER" ;; esac
+    ASSEMBLER=$(realpath -e "$ASSEMBLER")
+    export ASSEMBLER
+    cd "$(dirname "$ASSEMBLER")"
+else
+    cd "$FUSEKI_BASE"
+fi
+case "$mode" in build|load) exec "$FUSEKI_HOME/build.sh" "$@" ;; esac
+if [ -n "${ASSEMBLER:-}" ]; then set -- "--config=$ASSEMBLER" "$@"; fi
 
 # Materialize the runtime Shiro configuration from the application source on
 # every start so source-managed credential and policy updates take effect.
@@ -34,8 +57,8 @@ trap - 0 1 2 15
 mkdir -p "${FUSEKI_BASE}/configuration"
 
 # Copy any configs from /opt/fuseki/configuration to runtime location
-if [ -d "/opt/fuseki/configuration" ]; then
-    cp -r /opt/fuseki/configuration/* "${FUSEKI_BASE}/configuration/" 2>/dev/null || true
+if [ -d "${FUSEKI_HOME}/configuration" ]; then
+    cp -r "${FUSEKI_HOME}/configuration/." "${FUSEKI_BASE}/configuration/"
 fi
 
 exec \
@@ -44,4 +67,4 @@ exec \
   -Xshare:off \
   -Dlog4j.configurationFile="${FUSEKI_HOME}/log4j2.properties" \
   -cp "${FUSEKI_HOME}/fuseki-server.jar:${FUSEKI_HOME}/lib/*" \
-  org.apache.jena.fuseki.main.cmds.FusekiServerCmd
+  org.apache.jena.fuseki.main.cmds.FusekiServerCmd "$@"

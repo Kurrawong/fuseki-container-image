@@ -1,0 +1,40 @@
+# Sourced by entrypoint.sh (POSIX sh). Leave memory for TDB mmap, Lucene,
+# GNU sort, the kernel and other JVMs during parallel input validation.
+cpu=$(nproc)
+mem=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+if [ -r /sys/fs/cgroup/cpu.max ]; then
+    read -r quota period < /sys/fs/cgroup/cpu.max
+elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ]; then
+    quota=$(cat /sys/fs/cgroup/cpu/cpu.cfs_quota_us)
+    period=$(cat /sys/fs/cgroup/cpu/cpu.cfs_period_us)
+else
+    quota=max
+fi
+if [ "$quota" != max ] && [ "$quota" -gt 0 ]; then
+    cores=$(( (quota + period - 1) / period ))
+    [ "$cores" -ge "$cpu" ] || cpu=$cores
+fi
+for limit in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    [ -r "$limit" ] || continue
+    bytes=$(cat "$limit")
+    [ "$bytes" != max ] || continue
+    mib=$((bytes / 1048576))
+    [ "$mib" -ge "$mem" ] || mem=$mib
+done
+workers=$cpu
+[ "$workers" -le 4 ] || workers=4
+# Don't fork more concurrent validators than we can give ~256 MiB of heap.
+while [ "$workers" -gt 1 ] && [ $((mem / 2 / workers)) -lt 256 ]; do workers=$((workers - 1)); done
+: "${THREADS:=$workers}"
+case "$THREADS" in ''|0*|*[!0-9]*) echo 'THREADS must be a positive integer' >&2; exit 2;; esac
+heap=$((mem / 2))
+if [ "${1:-serve}" = build ] || [ "${1:-serve}" = load ]; then
+    heap=$((heap / THREADS))
+    cpu=$(( (cpu + THREADS - 1) / THREADS ))
+fi
+[ "$heap" -le 4096 ] || heap=4096
+[ "$heap" -gt 0 ] || heap=1
+defaults="-Xmx${heap}m -XX:ActiveProcessorCount=$cpu"
+: "${JAVA_OPTS:=${JVM_ARGS:-$defaults}}"
+: "${JVM_ARGS:=$JAVA_OPTS}"
+export THREADS JAVA_OPTS JVM_ARGS
