@@ -1,7 +1,7 @@
 """Offline generation: private validated inputs -> fresh TDB2 -> indexes -> receipt."""
-import argparse
 import concurrent.futures
 import datetime
+import fcntl
 import gzip
 import hashlib
 import json
@@ -13,9 +13,11 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
-import uuid
+import zlib
+from contextlib import ExitStack
 from pathlib import Path
 
+from events import Events, Failure
 from settings import inspect, require
 
 ENV = os.environ
@@ -31,22 +33,37 @@ def flag(name, default=False):
     return v in ('true', 'yes', '1')
 
 
-def discover(root):
+def discover(root, log):
     def fail(error):
         raise error
     files = []
+    ignored = 0
     for folder, _, names in os.walk(root, onerror=fail):
         for name in names:
             p = Path(folder, name)
             ext = name.lower().removesuffix('.gz').split('.')[-1]
             if '.' in name.lower().removesuffix('.gz') and ext in FORMATS and not p.is_symlink() and p.is_file():
                 files.append((p, ext))
-    require(files, f'no supported RDF files in {root}')
+            else:
+                ignored += 1
+    log.add('files_ignored', ignored)
+    if not files:
+        raise Failure('no_supported_inputs')
     return sorted(files)
 
 
-def prepare(job, tmp, graph):
+def prepare(job, tmp, graph, log):
     i, (src, ext) = job
+    try:
+        result = normalize(i, src, ext, tmp, graph, log)
+    except (ValueError, OSError, EOFError, zlib.error, sp.CalledProcessError) as exc:
+        reason = 'riot_failed' if isinstance(exc, sp.CalledProcessError) else 'input_unreadable'
+        raise Failure(reason, input_id=i+1, cause=exc) from exc
+    log.add('files_done', 1)
+    return result
+
+
+def normalize(i, src, ext, tmp, graph, log):
     decoded = tmp / f'{i}.raw'
     triple = ext not in ('trig', 'nq')
     out = tmp / (f'{i}.nt' if triple else f'{i}.nq')
@@ -54,7 +71,9 @@ def prepare(job, tmp, graph):
     opener = gzip.open if src.name.lower().endswith('.gz') else open
     with opener(src, 'rb') as source, decoded.open('wb') as dest:
         while block := source.read(CHUNK):
-            require(b'\0' not in block, f'NUL in {src}')
+            if b'\0' in block:
+                raise Failure('nul_byte', input_id=i+1)
+            log.add('decoded_bytes', len(block))
             digest.update(block)
             count += len(block)
             dest.write(block)
@@ -72,7 +91,7 @@ def prepare(job, tmp, graph):
                 dest.write(line[:-3]+suffix)
         out.unlink()
         out = quads
-    return out, {'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
+    return out, {'input_id': i+1, 'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
 
 
 def atomic(path, writer):
@@ -85,10 +104,31 @@ def atomic(path, writer):
         tmp.unlink(missing_ok=True)
 
 
-def main():
-    argparse.ArgumentParser(description='Offline TDB2 build, configured via environment (docs/loader.md).').parse_args()
-    base = Path(ENV.get('FUSEKI_BASE', '/fuseki')).resolve()
-    asm = Path(ENV.get('ASSEMBLER') or base/'config.ttl').resolve()
+def main(log, resources):
+    log.start('options')
+    require(not sys.argv[1:], 'build has no positional options; see docs/loader.md')
+    require(log.detail in ('quiet', 'summary', 'raw'), 'invalid diagnostic mode')
+    interval = int(ENV.get('BUILD_PROGRESS_SECONDS') or 15)
+    require(5 <= interval <= 300, 'heartbeat must be 5..300 seconds')
+    log.heartbeat(interval)
+    # Reuse the same cgroup-aware defaults as serve, without leaking env or
+    # shell diagnostics on stdout. NUL separation preserves option strings.
+    options = Path(__file__).resolve().parents[1]/'runtime-options.sh'
+    values = sp.check_output(['sh', '-efu', '-c',
+                              '. "$2"; printf "%s\\0%s\\0%s" "$THREADS" "$JAVA_OPTS" "$JVM_ARGS"',
+                              'runtime-options', 'build', str(options)]).decode().split('\0')
+    ENV.update(zip(('THREADS', 'JAVA_OPTS', 'JVM_ARGS'), values, strict=True))
+    log.start('lock')
+    base = Path(ENV.get('FUSEKI_BASE', '/fuseki')).resolve(strict=True)
+    fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY)
+    resources.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise Failure('base_busy') from exc
+    log.start('configure')
+    asm = (base/(ENV.get('ASSEMBLER') or 'config.ttl')).resolve()
+    os.chdir(asm.parent if ENV.get('ASSEMBLER') else base)
     cfg = inspect(asm) if asm.exists() or ENV.get('ASSEMBLER') else {}
     ds = Path(ENV.get('DATASET') or cfg.get('dataset') or base/'databases/ds').resolve()
     skip = flag('SKIP_LOAD')
@@ -97,14 +137,14 @@ def main():
     stats, compress, xloader = map(flag, ('STATS', 'COMPRESS', 'USE_XLOADER'))
     require(not flag('SKIP_VALIDATION'), 'SKIP_VALIDATION is unsafe and unsupported')
     threads = int(ENV.get('THREADS') or min(2, len(os.sched_getaffinity(0))))
-    require(threads > 0, 'THREADS must be positive')
+    require(0 < threads <= 2**31-1, 'THREADS outside integer range')
     graph = ENV.get('GRAPH', '')
     require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'GRAPH must be an absolute IRI')
     mode = ENV.get('TDB2_MODE') or 'phased'
     require(mode in ('basic', 'phased', 'parallel', 'sequential', 'light'), 'invalid TDB2_MODE')
     index = Path(ENV.get('SPATIAL_INDEX_FILE') or cfg.get('index') or ds/'spatial.index').resolve()
     srs = ENV.get('SRS_URI') or cfg.get('srs')
-    run = str(uuid.uuid4())
+    run = log.run_id
     backup = None
     if text:
         require(cfg.get('text') and ds == cfg.get('dataset'), 'text indexing requires the matching dataset assembler')
@@ -128,56 +168,81 @@ def main():
                     'DATASET override also requires a separate SPATIAL_INDEX_FILE')
         require(not index.exists() or (skip and index.is_file() and index.name.endswith('.index')), 'refusing to overwrite spatial index')
     if skip:
-        require(any(ds.glob('Data-[0-9]*/nodes.dat')), 'SKIP_LOAD requires an existing TDB2 store')
+        if not any(ds.glob('Data-[0-9]*/nodes.dat')):
+            raise Failure('store_missing')
     else:
-        require(not ds.exists() or (ds.is_dir() and not any(ds.iterdir())), 'refusing nonempty dataset; use a fresh directory')
+        if ds.exists() and (not ds.is_dir() or any(ds.iterdir())):
+            raise Failure('store_not_empty')
         require(not xloader or not ds.exists(), 'xloader requires an absent dataset directory')
-    version = sp.check_output(['riot', '--version'], stderr=sp.STDOUT, text=True).strip()
+    version_output = sp.check_output(['riot', '--version'], stderr=sp.STDOUT, text=True)
+    version_match = re.search(r'^Apache Jena RIOT version [\w.+-]+$', version_output, re.MULTILINE)
+    version = version_match[0] if version_match else 'unreported'
+    log.emit('plan', maintenance=skip, loader='xloader' if xloader else mode, workers=threads,
+             spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph))
     records = []
     with tempfile.TemporaryDirectory(prefix='jena-', dir=ENV.get('TMP_DIR') or None) as work:
         tmp = Path(work).resolve()
         if not skip:
-            inputs = discover(Path(ENV.get('RDF_DIR') or '/rdf').resolve())
+            log.start('discover')
+            inputs = discover(Path(ENV.get('RDF_DIR') or '/rdf').resolve(), log)
+            log.add('files_total', len(inputs))
+            log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads)
             with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-                prepared = list(pool.map(lambda j: prepare(j, tmp, graph), enumerate(inputs)))
+                prepared = list(pool.map(lambda j: prepare(j, tmp, graph, log), enumerate(inputs)))
             paths, records = zip(*prepared)
             if xloader:
                 require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'xloader requires shell-safe dataset and temporary paths')
+            log.start('load', files_total=len(paths), files_done=0)
             ds.parent.mkdir(exist_ok=True, parents=True)
             if xloader:
                 sp.run(['tdb2.xloader', '--loc', ds, '--threads', str(threads), '--tmpdir', tmp, *paths], check=True)
+                log.add('files_done', len(paths))
             else:
                 ds.mkdir(exist_ok=True)
                 require(not any(ds.iterdir()), 'dataset no longer empty')
                 for i in range(0, len(paths), 128):
                     sp.run(['tdb2.tdbloader', '--loc='+str(ds), '--loader='+mode, *paths[i:i+128]], check=True)
+                    log.add('files_done', len(paths[i:i+128]))
+        else:
+            for stage in ('discover', 'preflight', 'load'):
+                log.skip(stage, 'skip_load')
         if spatial:
+            log.start('spatial')
             index.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=index.parent) as stage:
                 new = Path(stage)/'spatial.index'
                 sp.run(['spatial-index', '--dataset', ds, '--index', new, *(['--srs', srs] if srs else [])], check=True)
                 require(skip or not index.exists(), 'spatial index destination no longer free')
                 new.replace(index)
+        else:
+            log.skip('spatial', 'disabled')
         if text:
+            log.start('text')
             require(hashlib.sha256(asm.read_bytes()).hexdigest() == cfg['assembler_sha256'], 'assembler changed during build')
             if not backup and lucene != ds:
                 require(not lucene.exists() or not any(lucene.iterdir()), 'Lucene directory no longer empty')
             if backup:
                 lucene.rename(backup)
-                print(f'Previous text index preserved at {backup}', flush=True)
+                log.emit('index_backup_created')
             jar = Path(ENV.get('FUSEKI_HOME', '/opt/fuseki'))/'fuseki-server.jar'
             sp.run(['java', *shlex.split(ENV.get('JVM_ARGS', '')), '--add-modules', 'jdk.incubator.vector', '-cp', jar,
                     'org.apache.jena.query.text.cmd.textindexer', '--desc='+asm.as_uri()], check=True)
             require(any(lucene.glob('segments_*')), 'no Lucene segments created')
             if lucene != ds:
                 atomic(owner, lambda p: p.write_text(json.dumps({'dataset': str(ds), 'index': str(lucene)})))
+        else:
+            log.skip('text', 'disabled')
         if stats:
+            log.start('stats')
             active = max(p.parent for p in ds.glob('Data-[0-9]*/nodes.dat'))
             def write_stats(path):
                 with path.open('wb') as dest:
                     sp.run(['tdb2.tdbstats', '--graph=urn:x-arq:UnionGraph', '--loc='+str(ds)], stdout=dest, check=True)
             atomic(active/'stats.opt', write_stats)
+        else:
+            log.skip('stats', 'disabled')
         if compress:
+            log.start('export')
             def dump(path):
                 cmd = ['tdb2.tdbdump', '--output=nquads', '--loc='+str(ds)]
                 with gzip.open(path, 'wb') as dest, sp.Popen(cmd, stdout=sp.PIPE) as proc:
@@ -188,6 +253,11 @@ def main():
                     if proc.wait():
                         raise sp.CalledProcessError(proc.returncode, cmd)
             atomic(ds/'export.nq.gz', dump)
+            log.add('compressed_bytes', (ds/'export.nq.gz').stat().st_size)
+        else:
+            log.skip('export', 'disabled')
+        log.start('cleanup')  # private scratch removal may take time or fail
+    log.start('receipt')
     receipt = {'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
                'assembler': str(asm) if cfg else None, **{k: str(v) for k,v in cfg.items() if k != 'dataset'},
                'inputs': records, 'jena': version, 'python': platform.python_version(), 'graph': graph,
@@ -198,11 +268,14 @@ def main():
                'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
     name = ('maintenance-'+run if skip else 'generation')+'.json'
     atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))
-    print(f'Completed: {ds/name}')
+    log.emit('receipt_written', kind='maintenance' if skip else 'generation')
 
 
 if __name__ == '__main__':
-    try:
-        main()
-    except (ValueError, OSError, EOFError, sp.CalledProcessError) as exc:
-        sys.exit(f'build: {exc}')
+    log = Events()
+    with ExitStack() as resources:
+        try:
+            main(log, resources)
+        except Exception as exc:  # noqa: BLE001 - sanitize all errors at the process boundary
+            sys.exit(log.end(exc))
+        sys.exit(log.end())

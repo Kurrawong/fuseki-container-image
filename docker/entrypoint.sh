@@ -2,6 +2,8 @@
 
 set -efu
 
+# The loader owns its JSONL lifecycle, including runtime options and the same base lock.
+case ${1:-serve} in build|load) shift; exec "$FUSEKI_HOME/build.sh" "$@" ;; esac
 . "$FUSEKI_HOME/runtime-options.sh"
 mode=${1:-serve}
 if [ "$#" -gt 0 ]; then shift; fi
@@ -22,7 +24,6 @@ if [ -n "${ASSEMBLER:-}" ]; then
 else
     cd "$FUSEKI_BASE"
 fi
-case "$mode" in build|load) exec "$FUSEKI_HOME/build.sh" "$@" ;; esac
 if [ -n "${ASSEMBLER:-}" ]; then set -- "--config=$ASSEMBLER" "$@"; fi
 
 # Materialize the runtime Shiro configuration from the application source on
