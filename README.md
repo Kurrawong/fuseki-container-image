@@ -1,323 +1,88 @@
-# Fuseki Container Image
+# Kurrawong Fuseki image · Jena 6.3.0
 
-Fuseki starts by default. The same image includes the Jena CLI, offline TDB2 loaders, GeoSPARQL spatial indexing and Lucene text indexing.
+**No command starts the Fuseki server on port 3030**, as in earlier images. The same image can also build the database offline. Choose the command **after** the image name; don't replace the entrypoint.
 
-## Container Image
+| Command | What it does |
+| --- | --- |
+| *(none)* or `serve` | Starts Fuseki. Leave `ASSEMBLER` unset for normal server configuration discovery. |
+| `build` or `load` | Validates RDF, builds a fresh TDB2 store and its configured indexes, writes a receipt, then exits. Does not start or register a service. |
+| `spatial-index --dataset PATH --index FILE [--srs URI]` | Rebuilds a spatial index for an existing **offline** TDB2 store. |
 
-The image is available as `ghcr.io/kurrawong/fuseki:<version>` where version is composed of the jena version and this container image's build version number.
+## Quickstarts
 
-For example, `ghcr.io/kurrawong/fuseki:5.6.0-0` is built on Jena Fuseki 5.6.0 and the `0` indicates the build number of this container image. If we release a new build that's still based on Jena 5.6.0, the build number will be incremented to 1 to form `ghcr.io/kurrawong/fuseki:5.6.0-1`.
+| [A. Server only](#a-server-only) | [B. Build data and serve it](#b-build-data-and-serve-it) |
+| --- | --- |
+| Keep the default startup and manage datasets through Fuseki. | Load the supplied park catalogue into a fresh volume, then open it with the matching assembler. |
 
-This image builds and runs on Java 21.
+Run the shared setup **from the repository root**, in Bash on a Linux Docker host with curl, jq, OpenSSL and port 3030 free. No host Jena or `kurra` installation is needed. `6.3.0-0` means Jena 6.3.0, image revision 0. **Build this revision locally until it is released**; for production select a [published image](https://github.com/Kurrawong/fuseki-container-image/pkgs/container/fuseki) and pin its digest.
 
-See the tagged [images here](https://github.com/Kurrawong/fuseki-container-image/pkgs/container/fuseki).
-
-## Usage
-
-### Prerequisites
-
-To make data loading an managing easier, it is recommended to install the [kurra](https://github.com/Kurrawong/kurra) CLI.
-
-```
-uv tool install kurra
-```
-
-### Running a single Fuseki server with GeoSPARQL support
-
-```
-task fuseki:build
-
-task fuseki:up
-```
-
-This will enable the Fuseki UI at http://localhost:3030/
-
-The bundled security policy leaves `/$/ping` anonymous and requires HTTP Basic
-authentication for every other endpoint. The default credentials are
-`admin`/`admin`. Override `ADMIN_PASSWORD` with a strong password before
-exposing the server, and use HTTPS outside a trusted local environment.
-
-`JAVA_OPTS` configures JVM arguments. For example:
-
-```
-JAVA_OPTS='-Xms1g -Xmx1g' ADMIN_PASSWORD='replace-with-a-strong-password' task fuseki:up
-```
-
-#### GeoSPARQL config and testing
-
-A testdatabase is configured in `testdata/config-geosparql.ttl`. It has all features enabled by default. You can disable them by setting the following properties to `false`:
-
-```
-# some GeoSPARQL settings. See https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html
-geosparql:inference            true ; # GeoSPARQL RDFS schema and inferencing (adds additional statements to the dataset)
-geosparql:queryRewrite         true ; # Simplifies queries, relies on applyDefaultGeometry
-geosparql:applyDefaultGeometry true ; # Makes the dataset less dependent on one serialization. Adds additional geo:hasSerialization statements to the dataset
-geosparql:indexEnabled         true ; # Enable caching of re-usable data to improve query performance
-geosparql:validateGeometryLiterals true ; # Logs warnings when adding invalid geometry
-
-```
-
-With the fuseki up and running, you can create this dataset using the following command:
-
-```
-kurra db create http://localhost:3030 --config ./testdata/config-geosparql.ttl
-```
-
-You'll see a warning in the docker logs of the `fuseki` service:
-
-```
-WARN  GeoAssembler    :: Dataset empty. Spatial Index not constructed. Server will require restarting after adding data and any updates to build Spatial Index.
-```
-
-We can add some data and restart the server:
-```
-kurra db upload ./testdata/data-geosparql.ttl http://localhost:3030/test-geosparql
-
-task fuseki:restart
-```
-
-Now you should see that the spatial index was created:
-
-```
-SpatialIndex    :: Saving Spatial Index - Completed: /fuseki/databases/test-geosparql/spatial.index
-```
-
-To verify that the dataset is working, go to http://localhost:3030/#/dataset/test-geosparql/query and try some GeoSPARQL queries.
-
-#### Example queries using the testdata
-
-Useful tools to construct and query WKT geometries: https://www.geometrymapper.com/ https://wktmap.com/
-
-Find all addresses within a certain area:
-
-```
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-
-SELECT DISTINCT ?address
-WHERE {
-  BIND("POLYGON ((152.685242 -27.161808, 152.698975 -27.829361, 153.492737 -27.829361, 153.435059 -27.178912, 152.685242 -27.161808))"^^geo:wktLiteral AS ?polygon)
-  ?address geo:hasGeometry / geo:asWKT ?point .
-  FILTER(geof:sfWithin(?point, ?polygon))
+```bash
+export IMAGE=fuseki-local:6.3.0-0
+docker build -t "$IMAGE" docker/
+export ADMIN_PASSWORD=$(openssl rand -hex 24)
+URL=http://127.0.0.1:3030
+wait_for_server() {
+  curl -fsS --retry 60 --retry-delay 1 --retry-connrefused --retry-all-errors \
+    --retry-max-time 90 "$URL/\$/ping" >/dev/null
 }
-# returns
-# 1<https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e>
-# 2<https://linked.data.gov.au/dataset/qld-addr/address/beb30200-2988-5c0a-942b-36cd2138805a>
 ```
 
-Note that thanks to the `applyDefaultGeometry` and `inference` options, the following also works:
+### A. Server only
 
-```
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+Start without an assembler or a command. On a fresh volume the bundled config has no datasets. The management request should return an empty list; the UI at `http://127.0.0.1:3030/` uses the same `admin` credentials.
 
-SELECT DISTINCT ?address
-WHERE {
-  BIND("POLYGON ((152.685242 -27.161808, 152.698975 -27.829361, 153.492737 -27.829361, 153.435059 -27.178912, 152.685242 -27.161808))"^^geo:wktLiteral AS ?polygon)
-  ?address geo:hasDefaultGeometry / geo:hasSerialization ?point .
-  FILTER(geof:sfWithin(?point, ?polygon))
-}
-
-# returns
-# 1<https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e>
-# 2<https://linked.data.gov.au/dataset/qld-addr/address/beb30200-2988-5c0a-942b-36cd2138805a>
+```bash
+SERVER_BASE=$(docker volume create)
+SERVER=$(docker run -d --rm -p 127.0.0.1:3030:3030 -e ADMIN_PASSWORD \
+  -v "$SERVER_BASE:/fuseki" "$IMAGE")
+wait_for_server && curl -fsS -u "admin:$ADMIN_PASSWORD" "$URL/\$/datasets" | jq '.datasets'
+# Stop before trying B on the same port. Remove only this disposable volume.
+docker stop "$SERVER" && docker volume rm "$SERVER_BASE"
 ```
 
-These queries are useful when dealing with dynamic, user-defined polygons. However, much more is possible when polygons are included in the dataset, and thus also in the spatial index.
+### B. Build data and serve it
 
+Use the same volume, image and assembler in both commands. The [park assembler](examples/config.ttl) exposes `/ds/query`; the GeoSPARQL dataset wraps the Lucene text dataset, which wraps TDB2. The Turtle file supplies the park and its geometry. The N-Quads file says the park is open in a named graph.
 
-The dataset also contains a broad bounding box of Australia, which then gets included in the spatial index.
-
-Thanks to the query rewriting, it means we can use a much simpler query to list all addresses in Australia:
-
-```
-PREFIX addr:    <https://linked.data.gov.au/def/addr/>
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-
-SELECT DISTINCT ?address
-WHERE {
-  ?address a addr:Address .
-  <https://example.org/australia> geo:sfContains ?address .
-}
-
-# returns all 4 addresses in the test dataset
+```bash
+BASE=$(docker volume create)
+site=(-v "$BASE:/fuseki" -v "$PWD/examples/config.ttl:/etc/site/config.ttl:ro" -e ASSEMBLER=/etc/site/config.ttl)
+docker run --rm --no-healthcheck "${site[@]}" -v "$PWD/examples/rdf:/rdf:ro" "$IMAGE" build &&
+  SERVER=$(docker run -d --rm -p 127.0.0.1:3030:3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
 ```
 
-Or in reverse, we can look up which country a certain address is located in:
+Continue **only if the build and server start succeeded**. Check the actual graph and value, not just HTTP readiness; the following prints `true`:
 
-```
-PREFIX dbo: <http://dbpedia.org/ontology/>
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-
-SELECT DISTINCT ?country
-WHERE {
-  ?country a dbo:Country .
-  <https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e> geo:sfWithin ?country .
-}
-
-# returns <https://example.org/australia>
+```bash
+wait_for_server && curl -fsS -G -u "admin:$ADMIN_PASSWORD" "$URL/ds/query" \
+  -H 'Accept: application/sparql-results+json' \
+  --data-urlencode 'query=ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }' \
+  | jq -e '.boolean == true'
+docker stop "$SERVER"
+# Optional: delete only this demo volume, including its receipt and indexes.
+docker volume rm "$BASE"
 ```
 
-#### Property & filter functions
+For bind mounts and Compose, follow the [worked deployment](examples/README.md); for more queries see [geographic and text search](docs/geographic-queries.md).
 
-Note that there might be some confusion between the spatial property & filter functions in the Jena namespace ([spatial:](http://jena.apache.org/spatial#) and [spatialF:](http://jena.apache.org/function/spatial#)) and those specified in the [standard GeoSPARQL ontology namespace](https://docs.ogc.org/is/22-047r1/22-047r1.html#_ba86b43c-9cf4-fa58-f9b0-83d082598047) ([geo:](http://www.opengis.net/ont/geosparql#) and [geof:](http://www.opengis.net/def/function/geosparql/)).
+## Plan a load or migrate an existing job
 
-Because of this, none of the [Non-topological Query Functions](https://docs.ogc.org/is/22-047r1/22-047r1.html#_32d62c99-ffc4-40b3-93ca-aeef5272b492) specified in the GeoSPARQL standard seem to work with the correct namespaces. Instead, there are equivalent implementations of these functions in the Jena namespace, sometimes under a different name.  
+- **Mounts and paths.** `/fuseki` is the writable `FUSEKI_BASE`; a fresh Docker volume inherits the image layout. For host directories, create a fresh directory writable by **1000:1000**; ensure input and config files are readable by that user. Mount inputs read-only at `/rdf` (`RDF_DIR`). `build` looks for `/fuseki/config.ttl` by default. Set `ASSEMBLER` explicitly in **both** modes to use a site config. A relative assembler path starts at `FUSEKI_BASE`; relative filesystem settings then use the assembler directory. A `DATASET` override does not rewrite the server config.
+- **Migrating from `tdb2-generation`.** Change the invocation to `IMAGE build`; select Jena via the image version, not a runtime `JENA_VERSION`. A mount at `/config.ttl` needs `ASSEMBLER=/config.ttl`. Use a fresh dataset, not an update-in-place job. Discovery recursively selects `.ttl`, `.nt`, `.rdf` (RDF/XML), `.nq` and `.trig`, including `.gz`, case-insensitively; other files and symlinks are ignored. No supported files is an error. `GRAPH` takes an absolute named-graph IRI for **triples**; quads retain their original graphs, including the default graph.
+- **Failure boundary.** Parallel preflight checks the entire decoded input for NUL and runs strict RIOT validation. Invalid RDF or gzip fails before loading; `SKIP_VALIDATION=true` is rejected. Allow scratch space for decoded and normalized inputs. The loader rejects ambiguous stores or broken wrapper chains rather than guessing. A later failure can leave a partial store: don't serve it or retry in place. Rebuild in a fresh base. `COMPRESS=true` creates a separate N-Quads export, not compressed live database files.
+- **Receipts and indexes.** On success, `$DATASET/generation.json` records the generation ID, input hashes, assembler hash, effective settings and tool versions. Unlike the standalone generator's opt-in indexing, the assembler now selects text and persistent spatial indexes by default. Boolean overrides parse their values: `TEXT=false` and `SPATIAL=false` disable those stages. Use a named `text:entityMap` IRI and a dedicated Lucene directory. For offline maintenance, `SKIP_LOAD=true` requires an existing store and writes a separate maintenance receipt. The [loader guide](docs/loader.md) explains index replacement, retained backups, statistics and overrides.
+- **Migrating from `spatial-indexer`.** Use `IMAGE spatial-index --dataset PATH --index FILE` with the same base mounted, the server stopped, and an existing writable index parent; pass `--srs URI` to choose the SRS. `build` normally handles this for assemblers with `geosparql:spatialIndexFile`. Disable the server healthcheck (`--no-healthcheck`) on one-shots, not on servers.
 
-For example, `geof:distance` does not seem to work with Jena, whereas `spatialF:distance` does.
+## Operate the server
 
-```
-PREFIX spatialF: <http://jena.apache.org/function/spatial#>
-PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+**Ownership and reloads.** The entrypoint holds an exclusive lock on the shared base. Never point different bases or hosts at the same store or indexes. For periodic updates, build in a separate generation while the old one serves, then stop, switch and check the new server. The [systemd VM recipe](examples/systemd/README.md) includes immutable inputs, a reload timer, failure recovery and rollback. Back up the entire stopped store, indexes and matching assembler, not just receipts.
 
-SELECT ?distance
-WHERE {
-  <https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e> geo:hasDefaultGeometry / geo:hasSerialization ?point1 .
-  <https://linked.data.gov.au/dataset/qld-addr/address/2fd46078-88c0-5f30-b43e-d2908d9445b6> geo:hasDefaultGeometry / geo:hasSerialization ?point2 .
-  BIND(xsd:decimal(spatialF:distance(?point1, ?point2, uom:kilometre)) AS ?distance) .
-}
-# returns "129.601686"^^<http://www.w3.org/2001/XMLSchema#decimal>
-```
+**Access control.** The bundled [Shiro policy](docker/shiro.ini) permits anonymous `/$/ping` only. Override the compatibility password (`admin`) and use TLS before exposing Basic authentication beyond loopback. A custom policy belongs at `/opt/fuseki/shiro.ini` (mount read-only). Each server start substitutes only `${ADMIN_PASSWORD}` and atomically replaces `/fuseki/shiro.ini` with mode `0600`; move any policy previously managed there to the source path. With the placeholder, passwords must be nonempty with no commas, line breaks or leading/trailing whitespace.
 
-That means when migrating from other systems that do implement the GeoSPARQL standard as-is, some query rewriting might be required to ensure a seamless transition.
+**CPU and memory.** Set container limits first. Server and loader JVM defaults account for detected CPU and RAM; loader heap sizing also accounts for simultaneous preflight workers. `THREADS`, `JAVA_OPTS` and `JVM_ARGS` override those defaults. Explicit JVM flags replace the automatic flags; budget for **all** workers. See the [runtime guide](docs/runtime.md) for sizing and path details.
 
-Jena supports property & filter functions as specified in the documentation: https://jena.apache.org/documentation/geosparql/index
+## Verify, upgrade and release
 
-For example, find addresses less than 150 kilometres from a reference point using latitude -27.5 and longitude 152.5
+From the repository root, build with context `docker/` and run `FUSEKI_TEST_IMAGE="$IMAGE" scripts/verify-image.sh` (requires Docker Compose, Bash, curl, jq and port 3030 free). It exercises default startup, auth, offline build/serve, indexes, invalid inputs and xloader. See [CI and release checks](docs/ci.md) for local test commands and the HIGH/CRITICAL Trivy gate.
 
-```
-PREFIX spatial: <http://jena.apache.org/spatial#>
-PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
-PREFIX addr:    <https://linked.data.gov.au/def/addr/>
-
-SELECT DISTINCT ?address
-WHERE {
-  ?address a addr:Address ;
-           spatial:nearby(-27.5 152.5 100 uom:kilometre)
-}
-
-# returns
-#<https://linked.data.gov.au/dataset/qld-addr/address/2fd46078-88c0-5f30-b43e-d2908d9445b6>
-#<https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e>
-```
-
-Find all addresses north of that same point:
-```
-PREFIX spatial: <http://jena.apache.org/spatial#>
-PREFIX uom: <http://www.opengis.net/def/uom/OGC/1.0/>
-PREFIX addr:    <https://linked.data.gov.au/def/addr/>
-
-SELECT DISTINCT ?address
-WHERE {
-  ?address a addr:Address ;
-           spatial:north(-27.5 152.5)
-}
-
-# returns <https://linked.data.gov.au/dataset/qld-addr/address/2fd46078-88c0-5f30-b43e-d2908d9445b6>
-```
-
-### Lucene full-text search
-
-When configuring a spatial dataset, combined with a Lucene index, it's important that the `fuseki:dataset` of the `fuseki:Service` points to the dataset with type `text:TextDataset`, and not to the `geosparql:geosparqlDataset`. Only then can we combine a spatial index with a full-text index. See `testdata/config-geosparql.ttl` for an example.
-
-With the lucene index enabled, the following queries are supported, according to the [documentation](https://jena.apache.org/documentation/query/text-query.html):
-
-```
-?s text:query 'Queensland'                              # simplest query
-?s text:query ('Queensland' 2)                          # with limit on results
-?s text:query (rdfs:label 'Queensland')                 # query specific property
-?s text:query (rdfs:label 'Queensland' 'lang:en')       # restrict search to one language
-(?s ?score) text:query 'Queensland'                     # include the score
-(?s ?score ?literal) text:query 'Queensland'            # include the original literal value
-(?s ?score ?literal ?g) text:query 'Queensland'         # include the graph
-(?s ?score ?literal) text:query (rdfs:label "(Barbaralla AND Queensland)") # Boolean operators
-(?s ?score ?literal) text:query (rdfs:label "(Queensla~)") # Fuzzy search
-(?s ?sc ?lit) text:query ( "Queensland" "highlight:" ) # highlighting
-(?s ?sc ?lit) text:query ( "Queensland" "highlight:s:<em class='hiLite'> | e:</em>" ) # highlighting with HTML
-
-```
-
-That means now we can combine the full-text search with the spatial index, which means we can search for text occurrences within a certain geographical area:
-
-```
-PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-PREFIX geo: <http://www.opengis.net/ont/geosparql#>
-PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
-PREFIX text: <http://jena.apache.org/text#>
-
-SELECT DISTINCT ?address ?literal
-WHERE {
-  BIND("POLYGON ((152.685242 -27.161808, 152.698975 -27.829361, 153.492737 -27.829361, 153.435059 -27.178912, 152.685242 -27.161808))"^^geo:wktLiteral AS ?polygon)
-  ?address geo:hasGeometry / geo:asWKT ?point ;
-           rdfs:label ?addressLabel .
-  FILTER(geof:sfWithin(?point, ?polygon))
-  (?address ?score ?literal) text:query ( "Drive" "highlight:" ) .
-}
-# returns
-# 1<https://linked.data.gov.au/dataset/qld-addr/address/65cb1e52-fc1d-5dee-a2d2-ea7882d12c7e> "32 Barbaralla ↦Drive↤, Springwood, Queensland, Australia"@en
-```
-
-## Entrypoints
-
-**No command starts Fuseki**, as before; `serve` selects the server explicitly.
-`build` (alias `load`) is an offline one-shot, not a server startup hook.
-Never run it, or `spatial-index`, on a dataset owned by a running Fuseki.
-See the [worked local deployment](examples/README.md) for triples, quads,
-named graphs, Lucene, GeoSPARQL and Shiro, and the [systemd VM recipe](examples/systemd/README.md)
-for scheduled generation builds, switching and rollback. The full option
-references are [loader](docs/loader.md) and [runtime](docs/runtime.md).
-
-### Shiro configuration lifecycle
-
-The image stores its Shiro source at `/opt/fuseki/shiro.ini`, outside the
-persistent `FUSEKI_BASE` directory. On every startup, the entrypoint renders
-`${ADMIN_PASSWORD}` and atomically installs the result as
-`/fuseki/shiro.ini`, owned by UID/GID 1000 with mode `0600`. The image defaults
-`ADMIN_PASSWORD` to `admin`; setting the variable overrides it. Rendered
-credentials are never printed by the entrypoint.
-
-Configuration precedence is:
-
-1. `/opt/fuseki/shiro.ini` is the authoritative source and is rendered on every
-   startup. Bind-mount a custom source at this path to manage credentials and
-   access policy.
-2. `/fuseki/shiro.ini` is generated output. An existing file at this path is
-   replaced on startup, including when `FUSEKI_BASE` is persistent.
-
-Only the `${ADMIN_PASSWORD}` placeholder is substituted. Shiro references such
-as `$plainMatcher` remain unchanged. Because Shiro's user record is
-comma-delimited, `ADMIN_PASSWORD` must not contain commas, line breaks, or
-leading/trailing whitespace. Other punctuation is supported. After updating a
-mounted source, restart or recreate the container to apply the new policy.
-
-When upgrading, any directly managed `/fuseki/shiro.ini` is replaced on the
-next startup. Move custom configuration to the authoritative source path before
-upgrading.
-
-For example, to use a custom source:
-
-```
-docker run --rm \
-  -e ADMIN_PASSWORD='replace-with-a-strong-password' \
-  -v fuseki-data:/fuseki \
-  -v ./shiro.ini:/opt/fuseki/shiro.ini:ro \
-  ghcr.io/kurrawong/fuseki:<version>
-```
-
-## Local Development
-
-See [Taskfile.yml](Taskfile.yml) for local development commands.
-
-Run the complete runtime verification with:
-
-```
-task fuseki:verify
-```
-
-## Upgrading Jena
-
-The image uses Apache's binary distributions; no Jena source patch is applied. Update `JENA_VERSION` **and both archive checksum pins** in `docker/Dockerfile`, verifying the archives against Apache's release checksums. Update the worked example image references and run `task fuseki:verify`. See [CI and release checks](docs/ci.md) for the vulnerability gate, scheduled version check and multi-architecture release process.
+[CI](.github/workflows/ci.yml) checks for upstream Jena releases; [Dependabot](.github/dependabot.yml) proposes base image and Actions updates. On upgrade, verify both Apache distributions and update `JENA_VERSION` and their checksum pins in the [Dockerfile](docker/Dockerfile), update example references and rerun verification. The [release workflow](.github/workflows/release.yml) publishes the multi-platform image only after native build, scan and test jobs pass; building locally does not publish a tag.
