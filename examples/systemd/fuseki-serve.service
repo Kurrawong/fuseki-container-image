@@ -7,7 +7,7 @@ ConditionPathExists=/srv/fuseki/current/complete
 [Service]
 EnvironmentFile=/etc/fuseki-site/site.env
 ExecStart=/usr/local/sbin/fuseki-manage serve
-ExecStop=/usr/bin/docker stop -t 60 fuseki-vm
+ExecStop=/usr/local/sbin/fuseki-manage stop
 TimeoutStopSec=90
 Restart=on-failure
 RestartSec=5

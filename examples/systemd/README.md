@@ -57,3 +57,9 @@ Restart `fuseki-serve` or roll back to a known good completed generation. With
 no prior release, fix the input and rerun reload. Retain previous releases and
 matched image versions for rollback; back up off-host. Only remove individual
 unused, unmounted releases after verifying container ownership; no global cleanup.
+
+### Testing before installation
+
+From the repository root, run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh` with a prebuilt image, local rootful Docker, Bash, Python 3, curl and jq (as UID 1000 or root). It uses the real helper, Docker builds of **datasets**, server processes and authenticated queries, but substitutes a private `systemctl` and shortens polling delays. It needs no installed units. Temporary release/site roots, a unique container name and a loopback port keep the test separate from the VM recipe.
+
+The helper defaults remain `/srv/fuseki`, `/etc/fuseki-site`, `fuseki-vm`, and port `3030`. For a separate installation, `FUSEKI_RELEASE_ROOT`, `FUSEKI_SITE`, `FUSEKI_CONTAINER`, and `FUSEKI_PORT` override these in the helper only; also update the units' `ConditionPathExists` and `EnvironmentFile` paths when relocating them. Keep `ADMIN_PASSWORD` set: promotion checks an authenticated query before accepting the new service.
