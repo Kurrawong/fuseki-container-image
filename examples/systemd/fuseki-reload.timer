@@ -2,6 +2,7 @@
 Description=Rebuild Fuseki from the published input snapshot nightly
 
 [Timer]
+OnBootSec=2min
 OnCalendar=*-*-* 03:00:00
 Persistent=true
 Unit=fuseki-reload.service
