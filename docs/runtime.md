@@ -13,6 +13,8 @@ The runtime user is 1000:1000. Use an absolute `FUSEKI_BASE` and ensure this use
 
 An explicit `ASSEMBLER` selects `serve --config` or the loader assembler; a relative `ASSEMBLER` is resolved against `FUSEKI_BASE`. Both commands then run from the selected assembler's directory, so relative filesystem settings have a consistent working directory. Without `ASSEMBLER` both run from `FUSEKI_BASE`; `build` looks for `config.ttl` there. Use absolute paths for external mounts. The bundled config contains server-wide settings, not a dataset definition.
 
+The optional [Dataset provenance and status](dataset-info.md) Admin UI extension is disabled by default. Only `FUSEKI_DATASET_INFO=true` adds its module to the **server** classpath; the loader and base volume do not need modification.
+
 ## Store ownership
 
 Stop the serving container before running `build` or indexing its active database. The entrypoint takes a non-blocking exclusive `flock` on the base directory for the command's entire lifetime. **Mount the same base volume** in commands that access the same store. This is not a cross-host distributed lock, nor does it coordinate different bases pointing into a common external store. Never bypass the entrypoint to write to a live store. Separate generation directories/volumes may be built independently. TDB2's own locking remains enabled.
