@@ -82,7 +82,11 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(generation, (self.db/'generation.json').read_bytes())
         maintenance = self.events[0]['run_id']
         self.assertNotEqual(run, maintenance)
-        self.assertEqual(json.loads((self.db/f'maintenance-{maintenance}.json').read_text())['run_id'], maintenance)
+        maintained = json.loads((self.db/f'maintenance-{maintenance}.json').read_text())
+        self.assertEqual(maintained['run_id'], maintenance)
+        self.assertEqual(maintained['receipt_version'], 1)
+        self.assertIsNone(maintained['loader'])
+        self.assertIsNone(maintained['graph'])
         skipped = {e['stage']: e['reason'] for e in self.events if e['event'] == 'stage_skipped'}
         self.assertEqual(skipped['preflight'], 'skip_load')
         self.assertEqual(skipped['export'], 'disabled')
@@ -115,12 +119,39 @@ class OfflineBuild(unittest.TestCase):
         self.build(SKIP_LOAD='1', **opts)
         self.assertEqual((self.db/'spatial.index').read_text(), 'index\n')
         self.assertTrue(list(self.base.glob('lucene.before-*')))
+        receipt = json.loads((self.db/'generation.json').read_text())
+        self.assertEqual(receipt['receipt_version'], 1)
+        self.assertEqual(receipt['spatial_index'], str(self.db/'spatial.index'))
+        self.assertEqual(receipt['srs_uri'], P+'srs')
+        self.assertEqual(receipt['configured_text_directory'], str(self.base/'lucene'))
+        self.assertIs(receipt['text_enabled'], True)
+        self.assertFalse({'geo', 'index', 'srs', 'text'}.intersection(receipt))
+        ui = json.loads(subprocess.check_output(['python3', '-B', BUILD.parent/'dataset-info/reader.py'],
+                        input=json.dumps([str(self.db), str(self.asm)]).encode()))
+        for projected in (ui['generation'], ui['maintenance'][0]):
+            self.assertEqual(projected['status'], 'recorded')
+            self.assertEqual(projected['spatial_index'], 'spatial.index')
+            self.assertEqual(projected['srs_uri'], P+'srs')
+        (self.base/'lucene/.loader-owner.json').write_text('not JSON')
+        self.build(False, SKIP_LOAD='true', **opts)
+        self.assertEqual(self.events[-1]['reason'], 'text_index_unmanaged')
+        self.build(False, DATASET=str(self.base/'another'), **opts)
+        self.assertEqual(self.events[-1]['reason'], 'text_dataset_mismatch')
 
     def test_invalid(self):
         for payload in (gzip.compress(b'# even in comments \0'), gzip.compress(b'bad turtle.'), b'not gzip'):
             (self.rdf/'input.ttl.gz').write_bytes(payload)
             self.build(False)
             self.assertFalse(self.db.exists())
+
+    def test_build_forces_runtime_role(self):
+        options = self.base/'runtime options.sh'
+        options.write_text('test "$FUSEKI_RUNTIME_ROLE" = build && test "$#" = 1 && test "$1" != build || exit 2\n'
+                           'THREADS=3; JAVA_OPTS="two flags"; JVM_ARGS=""\n')
+        output = subprocess.check_output(['python3', '-B', '-c',
+                                          'import json,sys; from build import runtime_options; print(json.dumps(runtime_options(sys.argv[1])))',
+                                          str(options)], cwd=BUILD.parent/'loader', env={**os.environ, 'FUSEKI_RUNTIME_ROLE': 'serve'})
+        self.assertEqual(json.loads(output), {'THREADS': '3', 'JAVA_OPTS': 'two flags', 'JVM_ARGS': ''})
 
     def test_early_failure(self):
         fd = os.open(self.base, os.O_RDONLY)
@@ -171,9 +202,34 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(quiet.stderr, '')
         self.assertFalse(self.db.exists())
 
+    def test_invalid_config_reasons(self):
+        for variable, reason in [('TEXT', 'invalid_boolean'), ('GRAPH', 'invalid_graph'), ('TDB2_MODE', 'invalid_loader_mode')]:
+            with self.subTest(variable=variable):
+                result = self.build(False, **{variable: 'SECRET#not-valid'})
+                self.assertEqual(self.events[-1]['reason'], reason)
+                if variable == 'TEXT':
+                    self.assertEqual(self.events[-1]['option'], variable)
+                self.assertNotIn('SECRET', result.stdout+result.stderr)
+
+    def test_unexpected_riot_output(self):
+        (self.rdf/'in.ttl').touch()
+        shim = self.base/'riot'
+        shim.write_text('#!/bin/sh\necho UNEXPECTED-SECRET\n')
+        shim.chmod(0o755)
+        output = self.build(False, GRAPH=P+'g', PATH=str(self.base)+':'+os.environ['PATH'])
+        self.assertEqual(self.events[-1]['reason'], 'unexpected_riot_output')
+        self.assertEqual(self.events[-1]['input_id'], 1)
+        self.assertNotIn('UNEXPECTED-SECRET', output.stdout+output.stderr)
+        self.assertFalse(self.db.exists())
+
     def test_refuses_unsafe_index(self):
         (self.rdf/'safe.nt').touch()
         self.build(False, SPATIAL='1', SPATIAL_INDEX_FILE=str(self.db/'Data-0001/nodes.dat'))
+        self.assertEqual(self.events[-1]['reason'], 'unsafe_spatial_index_path')
+        occupied = self.base/'occupied.index'
+        occupied.touch()
+        self.build(False, SPATIAL='1', SPATIAL_INDEX_FILE=str(occupied))
+        self.assertEqual(self.events[-1]['reason'], 'spatial_index_exists')
         self.assertFalse(self.db.exists())
 
     def test_invalid_after_valid_input(self):
@@ -187,4 +243,5 @@ class OfflineBuild(unittest.TestCase):
         with self.asm.open('a') as fp:
             fp.write('\n [] t:location "another" .')
         self.build(False)
+        self.assertEqual(self.events[-1]['reason'], 'assembler_ambiguous')
         self.assertFalse(self.db.exists())

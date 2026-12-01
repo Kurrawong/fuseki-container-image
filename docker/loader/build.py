@@ -17,8 +17,8 @@ import zlib
 from contextlib import ExitStack
 from pathlib import Path
 
-from events import Events, Failure
-from settings import inspect, require
+from events import Events, Failure, require
+from settings import inspect
 
 ENV = os.environ
 FORMATS = {'ttl': 'Turtle', 'nt': 'N-Triples', 'trig': 'TriG', 'nq': 'N-Quads', 'rdf': 'RDF/XML'}
@@ -29,7 +29,8 @@ def flag(name, default=False):
     v = ENV.get(name, '').lower()
     if not v:
         return default
-    require(v in ('true', 'false', 'yes', 'no', '1', '0'), f'invalid boolean {name}')
+    if v not in ('true', 'false', 'yes', 'no', '1', '0'):
+        raise Failure('invalid_boolean', option=name)
     return v in ('true', 'yes', '1')
 
 
@@ -87,7 +88,8 @@ def normalize(i, src, ext, tmp, graph, log):
         suffix = b' <'+graph.encode()+b'> .\n'
         with out.open('rb') as source, quads.open('wb') as dest:
             for line in source:
-                require(line.endswith(b' .\n'), 'unexpected RIOT N-Triples serialization')
+                if not line.endswith(b' .\n'):
+                    raise Failure('unexpected_riot_output', input_id=i+1)
                 dest.write(line[:-3]+suffix)
         out.unlink()
         out = quads
@@ -104,20 +106,33 @@ def atomic(path, writer):
         tmp.unlink(missing_ok=True)
 
 
+def owned_text_index(owner, ds, lucene):
+    try:
+        return owner.is_file() and json.loads(owner.read_text()) == {'dataset': str(ds), 'index': str(lucene)}
+    except (OSError, ValueError):
+        return False
+
+
+def runtime_options(script):
+    # Force the internal role even if an operator supplied a different one.
+    # Only the script path is positional; NULs preserve the three option strings.
+    values = sp.check_output(['sh', '-efu', '-c',
+                              'FUSEKI_RUNTIME_ROLE=build; . "$1"; printf "%s\\0%s\\0%s" "$THREADS" "$JAVA_OPTS" "$JVM_ARGS"',
+                              'runtime-options', str(script)]).decode().split('\0')
+    return dict(zip(('THREADS', 'JAVA_OPTS', 'JVM_ARGS'), values, strict=True))
+
+
 def main(log, resources):
     log.start('options')
-    require(not sys.argv[1:], 'build has no positional options; see docs/loader.md')
-    require(log.detail in ('quiet', 'summary', 'raw'), 'invalid diagnostic mode')
-    interval = int(ENV.get('BUILD_PROGRESS_SECONDS') or 15)
-    require(5 <= interval <= 300, 'heartbeat must be 5..300 seconds')
+    require(not sys.argv[1:], 'unexpected_arguments', 'build has no positional options; see docs/loader.md')
+    require(log.detail in ('quiet', 'summary', 'raw'), 'invalid_diagnostics_mode')
+    try:
+        interval = int(ENV.get('BUILD_PROGRESS_SECONDS') or 15)
+    except ValueError as exc:
+        raise Failure('invalid_progress_interval') from exc
+    require(5 <= interval <= 300, 'invalid_progress_interval', 'heartbeat must be 5..300 seconds')
     log.heartbeat(interval)
-    # Reuse the same cgroup-aware defaults as serve, without leaking env or
-    # shell diagnostics on stdout. NUL separation preserves option strings.
-    options = Path(__file__).resolve().parents[1]/'runtime-options.sh'
-    values = sp.check_output(['sh', '-efu', '-c',
-                              '. "$2"; printf "%s\\0%s\\0%s" "$THREADS" "$JAVA_OPTS" "$JVM_ARGS"',
-                              'runtime-options', 'build', str(options)]).decode().split('\0')
-    ENV.update(zip(('THREADS', 'JAVA_OPTS', 'JVM_ARGS'), values, strict=True))
+    ENV.update(runtime_options(Path(__file__).resolve().parents[1]/'runtime-options.sh'))
     log.start('lock')
     base = Path(ENV.get('FUSEKI_BASE', '/fuseki')).resolve(strict=True)
     fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY)
@@ -128,52 +143,57 @@ def main(log, resources):
         raise Failure('base_busy') from exc
     log.start('configure')
     asm = (base/(ENV.get('ASSEMBLER') or 'config.ttl')).resolve()
-    os.chdir(asm.parent if ENV.get('ASSEMBLER') else base)
+    try:
+        os.chdir(asm.parent if ENV.get('ASSEMBLER') else base)
+    except OSError as exc:
+        raise Failure('assembler_unreadable') from exc
     cfg = inspect(asm) if asm.exists() or ENV.get('ASSEMBLER') else {}
     ds = Path(ENV.get('DATASET') or cfg.get('dataset') or base/'databases/ds').resolve()
     skip = flag('SKIP_LOAD')
     spatial = flag('SPATIAL', 'index' in cfg)
     text = flag('TEXT', 'text' in cfg)
     stats, compress, xloader = map(flag, ('STATS', 'COMPRESS', 'USE_XLOADER'))
-    require(not flag('SKIP_VALIDATION'), 'SKIP_VALIDATION is unsafe and unsupported')
-    threads = int(ENV.get('THREADS') or min(2, len(os.sched_getaffinity(0))))
-    require(0 < threads <= 2**31-1, 'THREADS outside integer range')
+    require(not flag('SKIP_VALIDATION'), 'validation_required', 'SKIP_VALIDATION is unsafe and unsupported')
+    threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
     graph = ENV.get('GRAPH', '')
-    require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'GRAPH must be an absolute IRI')
+    require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'invalid_graph', 'GRAPH must be an absolute IRI')
     mode = ENV.get('TDB2_MODE') or 'phased'
-    require(mode in ('basic', 'phased', 'parallel', 'sequential', 'light'), 'invalid TDB2_MODE')
+    require(mode in ('basic', 'phased', 'parallel', 'sequential', 'light'), 'invalid_loader_mode')
     index = Path(ENV.get('SPATIAL_INDEX_FILE') or cfg.get('index') or ds/'spatial.index').resolve()
     srs = ENV.get('SRS_URI') or cfg.get('srs')
     run = log.run_id
     backup = None
     if text:
-        require(cfg.get('text') and ds == cfg.get('dataset'), 'text indexing requires the matching dataset assembler')
+        require(cfg.get('text'), 'text_not_configured')
+        require(ds == cfg.get('dataset'), 'text_dataset_mismatch')
         lucene = cfg['text']
         require(ds not in lucene.parents or not lucene.relative_to(ds).parts[0].startswith('Data-'),
-                'Lucene directory cannot be in active TDB2 files')
+                'unsafe_text_index_path', 'Lucene directory cannot be in active TDB2 files')
         owner = lucene/'.loader-owner.json'
+        require(not lucene.exists() or lucene.is_dir(), 'unsafe_text_index_path')
         if lucene.exists() and any(lucene.iterdir()):
-            require(skip and lucene != ds and lucene not in ds.parents and owner.is_file()
-                    and json.loads(owner.read_text()) == {'dataset': str(ds), 'index': str(lucene)},
-                    'unmanaged or co-located text index: move previous Lucene files aside offline before reindexing')
+            require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
+            require(skip, 'text_index_exists')
+            require(owned_text_index(owner, ds, lucene), 'text_index_unmanaged',
+                    'move previous Lucene files aside offline before reindexing')
             backup = lucene.with_name(lucene.name+'.before-'+run)
-            require(not backup.exists(), 'text backup already exists')
+            require(not backup.exists(), 'text_backup_exists')
     if spatial:
-        require(not (ds == index or index in ds.parents), 'spatial index overlaps the dataset directory')
+        require(not (ds == index or index in ds.parents), 'unsafe_spatial_index_path', 'spatial index overlaps the dataset directory')
         if ds in index.parents:
             require(not index.relative_to(ds).parts[0].startswith('Data-') and index.suffix == '.index',
-                    'inside a dataset use a separate .index file outside Data-*')
+                    'unsafe_spatial_index_path', 'inside a dataset use a separate .index file outside Data-*')
         if cfg.get('dataset') not in (None, ds):
             require('SPATIAL_INDEX_FILE' in ENV and cfg['dataset'] not in index.parents,
-                    'DATASET override also requires a separate SPATIAL_INDEX_FILE')
-        require(not index.exists() or (skip and index.is_file() and index.name.endswith('.index')), 'refusing to overwrite spatial index')
+                    'spatial_dataset_mismatch', 'DATASET override also requires a separate SPATIAL_INDEX_FILE')
+        require(not index.exists() or (skip and index.is_file() and index.name.endswith('.index')), 'spatial_index_exists', 'refusing to overwrite spatial index')
     if skip:
         if not any(ds.glob('Data-[0-9]*/nodes.dat')):
             raise Failure('store_missing')
     else:
         if ds.exists() and (not ds.is_dir() or any(ds.iterdir())):
             raise Failure('store_not_empty')
-        require(not xloader or not ds.exists(), 'xloader requires an absent dataset directory')
+        require(not xloader or not ds.exists(), 'xloader_store_exists', 'xloader requires an absent dataset directory')
     version_output = sp.check_output(['riot', '--version'], stderr=sp.STDOUT, text=True)
     version_match = re.search(r'^Apache Jena RIOT version [\w.+-]+$', version_output, re.MULTILINE)
     version = version_match[0] if version_match else 'unreported'
@@ -191,7 +211,7 @@ def main(log, resources):
                 prepared = list(pool.map(lambda j: prepare(j, tmp, graph, log), enumerate(inputs)))
             paths, records = zip(*prepared)
             if xloader:
-                require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'xloader requires shell-safe dataset and temporary paths')
+                require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'unsafe_xloader_path', 'xloader requires shell-safe dataset and temporary paths')
             log.start('load', files_total=len(paths), files_done=0)
             ds.parent.mkdir(exist_ok=True, parents=True)
             if xloader:
@@ -199,7 +219,7 @@ def main(log, resources):
                 log.add('files_done', len(paths))
             else:
                 ds.mkdir(exist_ok=True)
-                require(not any(ds.iterdir()), 'dataset no longer empty')
+                require(not any(ds.iterdir()), 'store_not_empty')
                 for i in range(0, len(paths), 128):
                     sp.run(['tdb2.tdbloader', '--loc='+str(ds), '--loader='+mode, *paths[i:i+128]], check=True)
                     log.add('files_done', len(paths[i:i+128]))
@@ -212,22 +232,22 @@ def main(log, resources):
             with tempfile.TemporaryDirectory(dir=index.parent) as stage:
                 new = Path(stage)/'spatial.index'
                 sp.run(['spatial-index', '--dataset', ds, '--index', new, *(['--srs', srs] if srs else [])], check=True)
-                require(skip or not index.exists(), 'spatial index destination no longer free')
+                require(skip or not index.exists(), 'spatial_index_exists')
                 new.replace(index)
         else:
             log.skip('spatial', 'disabled')
         if text:
             log.start('text')
-            require(hashlib.sha256(asm.read_bytes()).hexdigest() == cfg['assembler_sha256'], 'assembler changed during build')
+            require(hashlib.sha256(asm.read_bytes()).hexdigest() == cfg['assembler_sha256'], 'assembler_changed')
             if not backup and lucene != ds:
-                require(not lucene.exists() or not any(lucene.iterdir()), 'Lucene directory no longer empty')
+                require(not lucene.exists() or not any(lucene.iterdir()), 'text_index_exists')
             if backup:
                 lucene.rename(backup)
                 log.emit('index_backup_created')
             jar = Path(ENV.get('FUSEKI_HOME', '/opt/fuseki'))/'fuseki-server.jar'
             sp.run(['java', *shlex.split(ENV.get('JVM_ARGS', '')), '--add-modules', 'jdk.incubator.vector', '-cp', jar,
                     'org.apache.jena.query.text.cmd.textindexer', '--desc='+asm.as_uri()], check=True)
-            require(any(lucene.glob('segments_*')), 'no Lucene segments created')
+            require(any(lucene.glob('segments_*')), 'missing_text_segments')
             if lucene != ds:
                 atomic(owner, lambda p: p.write_text(json.dumps({'dataset': str(ds), 'index': str(lucene)})))
         else:
@@ -258,13 +278,15 @@ def main(log, resources):
             log.skip('export', 'disabled')
         log.start('cleanup')  # private scratch removal may take time or fail
     log.start('receipt')
-    receipt = {'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
-               'assembler': str(asm) if cfg else None, **{k: str(v) for k,v in cfg.items() if k != 'dataset'},
-               'inputs': records, 'jena': version, 'python': platform.python_version(), 'graph': graph,
+    # Explicit public schema: do not spill assembler-internal keys into the receipt.
+    receipt = {'receipt_version': 1, 'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
+               'assembler': str(asm) if cfg else None, 'assembler_sha256': cfg.get('assembler_sha256'),
+               'configured_text_directory': str(cfg['text']) if 'text' in cfg else None,
+               'inputs': records, 'jena': version, 'python': platform.python_version(), 'graph': graph if not skip and graph else None,
                'loader_code_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
                                       for p in Path(__file__).parent.glob('*.py')},
-               'skip_load': skip, 'loader': 'xloader' if xloader else mode, 'threads': threads,
-               'text_enabled': text, 'spatial_index': str(index) if spatial else None, 'srs_uri': srs,
+               'skip_load': skip, 'loader': None if skip else ('xloader' if xloader else mode), 'threads': threads,
+               'text_enabled': text, 'spatial_index': str(index) if spatial else None, 'srs_uri': srs if spatial else None,
                'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
     name = ('maintenance-'+run if skip else 'generation')+'.json'
     atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))

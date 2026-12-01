@@ -9,14 +9,22 @@ import uuid
 
 
 class Failure(Exception):
-    def __init__(self, reason, *, input_id=None, cause=None):
-        super().__init__(reason)
+    def __init__(self, reason, *, input_id=None, cause=None, detail=None, option=None):
+        super().__init__(detail or reason)
         self.fields = {'reason': reason}
+        if option in ('SKIP_LOAD', 'SKIP_VALIDATION', 'TEXT', 'SPATIAL', 'STATS', 'COMPRESS', 'USE_XLOADER'):
+            self.fields['option'] = option  # name only, never the supplied value
         if input_id is not None:
             self.fields['input_id'] = input_id
         if isinstance(cause, subprocess.CalledProcessError):
             rc = cause.returncode
             self.fields['child_exit' if rc >= 0 else 'child_signal'] = abs(rc)
+
+
+def require(condition, reason, detail=None):
+    """Only literal, bounded reason codes go on the event stream; detail is raw stderr only."""
+    if not condition:
+        raise Failure(reason, detail=detail)
 
 
 class Events:

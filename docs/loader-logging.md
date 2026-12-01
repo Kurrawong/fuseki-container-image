@@ -39,7 +39,15 @@ Illustrative nonconsecutive lines (shortened IDs):
 {"v":1,"ts":"2026-05-01T12:00:16.100+00:00","run_id":"…","seq":14,"level":"error","event":"run_finished","stage":"preflight","outcome":"failure","exit_code":1,"elapsed_ms":16099,"reason":"riot_failed","input_id":9,"child_exit":1}
 ```
 
-Common reasons: `invalid_options`, `base_busy`, `base_unavailable`, `configuration_failed`, `store_missing`, `store_not_empty`, `discovery_failed`, `no_supported_inputs`, `nul_byte`, `input_unreadable`, `riot_failed`, `validation_failed`, `stage_failed`, `receipt_failed`. `riot_failed` means the tool failed, not necessarily that the RDF was malformed. When several inputs fail in parallel the reported cause is one failure, not a complete error inventory.
+Use the **stage and reason together**. Common configuration rejections now have distinct codes. The JSONL envelope remains v1; tolerate new reason codes. `configuration_failed`, `invalid_options` and `stage_failed` remain fallbacks.
+
+* Options: `invalid_boolean` (includes the safe `option` name, never its value), `invalid_graph`, `invalid_loader_mode`, `validation_required`, `invalid_diagnostics_mode`, `invalid_progress_interval`, `unexpected_arguments`.
+* Assembler: `assembler_unreadable`, `assembler_query_failed`, `assembler_ambiguous`, `assembler_incomplete`, `assembler_unsupported`, `assembler_cycle`, `assembler_path_invalid`, `assembler_srs_invalid`, `assembler_changed`.
+* Store/lock: `base_busy`, `base_unavailable`, `store_missing`, `store_not_empty`, `xloader_store_exists`, `unsafe_xloader_path`.
+* Indexes: `text_not_configured`, `text_dataset_mismatch`, `text_index_colocated`, `unsafe_text_index_path`, `text_index_unmanaged`, `text_index_exists`, `text_backup_exists`, `missing_text_segments`, `spatial_dataset_mismatch`, `unsafe_spatial_index_path`, `spatial_index_exists`.
+* Inputs/output: `discovery_failed`, `no_supported_inputs`, `nul_byte`, `input_unreadable`, `riot_failed`, `unexpected_riot_output`, `validation_failed`, `receipt_failed`. `riot_failed` means the tool exited unsuccessfully, not necessarily that RDF was malformed. `unexpected_riot_output` means its successful NT serialization was not safe to rewrite. Parallel failures report one cause, not an exhaustive inventory.
+
+**Receipt compatibility:** New `generation.json` and `maintenance-*.json` have integer `receipt_version: 1`, independent of the event version. `spatial_index` and `srs_uri` are effective build arguments (null when not built; null SRS lets the tool choose). There is no inferred wrapper flag. `configured_text_directory` records the assembler path; `text_enabled` records whether text indexing ran. Maintenance has `skip_load:true`, `inputs:[]`, `loader:null`, and `graph:null`. The dataset-info reader still understands unversioned receipts, including maintenance receipts with a loader name and historical assembler hints `geo`, `index`, `srs`, `text`. It does not rewrite them or conflate those hints with effective settings.
 
 </details>
 
