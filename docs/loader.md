@@ -1,14 +1,13 @@
 # Load RDF files into a database
 
-For a first load, follow the [Compose example](../examples/README.md). Mount your inputs at `/rdf`, give the container a fresh writable `/fuseki`, and run `build` (or `load`). Use the same configuration file (`ASSEMBLER`) when serving the result.
+Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh, writable `/fuseki`. It sets `ASSEMBLER` for both `build` (or `load`) and the server: the same file describes the store, its indexes and the `/ds` service. Server-wide settings alone don't define a service. If your server already discovers registered services (including ones created through the admin UI), keep `ASSEMBLER` unset on that server. See [server configuration modes](runtime.md).
 
-**Success:** the command exits successfully and writes `generation.json` inside the dataset directory. **Failure:** don't serve a partial build; fix the input or configuration and retry in a new directory. Never build or reindex a store in use by a server. To replace live data, use the [staged reload recipe](../examples/systemd/README.md).
+**Never run the offline loader on a store in use.** To replace live data, [build a separate generation](../examples/systemd/README.md).
+
+- **Successful build:** look for exit code zero and a new `generation.json` in the dataset directory. Then test a known query against the service.
+- **Failed build:** keep partial output offline. Check the [build diagnostics](loader-logging.md), fix the cause, and retry with fresh database **and index** paths. No success receipt is written for the failed run.
 
 <details><summary>Choose inputs, graphs, indexes and other loader options</summary>
-
-For spatial-only maintenance after live RDF changes, see [Refresh the spatial index](spatial-refresh.md).
-
-For live progress, failure reasons, diagnostic options and durable job records, see [Recording a build](loader-logging.md).
 
 ## Environment contract
 
@@ -47,7 +46,7 @@ Each worker decompresses and scans the **whole decoded byte stream** for NUL, th
 
 <details><summary>Rebuild indexes or statistics on a stopped store</summary>
 
-For an existing `base/` with `config.ttl`, stop the server and use its same mount and image:
+For a stopped store in `base/`, use the same image, mounts and dataset configuration as its server. This example assumes `base/config.ttl` describes the dataset and indexes (not just server settings):
 
 ```sh
 docker run --rm --no-healthcheck -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl \
@@ -56,7 +55,11 @@ docker run --rm --no-healthcheck -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl 
 
 This runs configured maintenance without appending data. Keep the image entrypoint for [store locking and JVM defaults](runtime.md).
 
-A failure *after* preflight may leave an incomplete new store/index: no success receipt is written. Don't serve it. Inspect errors and build again into fresh paths. For text reindex, a separate index previously marked by this loader is renamed to `INDEX.before-UUID` before creating the replacement; the backup is retained (restore it while offline if reindex fails). For an unmanaged separate index, move it aside yourself first. For a co-located Lucene index, configure a new, dedicated directory before reindexing. Never rename or clear the active TDB directory to refresh Lucene. Spatial results are built in a temporary sibling directory before replacement; use a `.index` filename for replacing an existing index in maintenance mode. The image does not prune backups, roll back your mounts, or start a service on failure.
+- **Text index in its own directory:** the loader moves its previously marked index to `INDEX.before-UUID` and retains it. If rebuilding fails, keep the server stopped, move the incomplete replacement aside, then restore that backup. For an unmanaged index, move the old index aside yourself **before** rebuilding.
+- **Text index sharing the database directory:** point `text:directory` at a new, dedicated directory in the build and server config. **Never rename or clear the TDB2 directory** to refresh Lucene.
+- **Spatial index:** maintenance builds the replacement in a temporary sibling directory; replacing an existing file requires a `.index` filename. For spatial-only maintenance, including cold-copy recovery, follow [Refresh the spatial index](spatial-refresh.md).
+
+The image does not remove backups, switch your mounts back, or restart the service on failure.
 
 </details>
 
