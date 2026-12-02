@@ -42,6 +42,8 @@ COPY config.ttl ${FUSEKI_BASE}/config.ttl
 COPY shiro.ini runtime-options.sh ${FUSEKI_HOME}/
 COPY --chmod=755 entrypoint.sh build.sh spatial-index ${FUSEKI_HOME}/
 COPY loader/ ${FUSEKI_HOME}/loader/
+ARG JAVA_OPTS=""
+ENV JAVA_OPTS=$JAVA_OPTS
 ENV PATH="${JENA_HOME}/bin:${FUSEKI_HOME}:${PATH}"
 USER fuseki
 EXPOSE 3030

@@ -153,6 +153,23 @@ class OfflineBuild(unittest.TestCase):
         self.build(False, DATASET=str(self.base/'another'), **opts)
         self.assertEqual(self.events[-1]['reason'], 'text_dataset_mismatch')
 
+    def test_text_index_colocated(self):
+        for dataset in ('store', 'store/nested/db'):
+            self.asm.write_text(f'''
+                PREFIX t: <http://jena.apache.org/2016/tdb#>
+                PREFIX x: <http://jena.apache.org/text#>
+                [] a x:TextDataset; x:dataset [ a t:DatasetTDB2; t:location "{dataset}" ];
+                   x:index [ a x:TextIndexLucene; x:directory "store" ] .''')
+            for exists in (False, True):
+                with self.subTest(dataset=dataset, index_exists=exists):
+                    if exists:
+                        self.db.mkdir()
+                    self.build(False)
+                    self.assertEqual(self.events[-1]['reason'], 'text_index_colocated')
+                    self.assertEqual(self.db.exists(), exists)
+                    if exists:
+                        self.db.rmdir()  # Must still be empty.
+
     def test_invalid(self):
         for payload in (gzip.compress(b'# even in comments \0'), gzip.compress(b'bad turtle.'), b'not gzip'):
             (self.rdf/'input.ttl.gz').write_bytes(payload)

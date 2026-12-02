@@ -205,12 +205,12 @@ def main(log, resources):
         require(cfg.get('text'), 'text_not_configured')
         require(ds == cfg.get('dataset'), 'text_dataset_mismatch')
         lucene = cfg['text']
+        require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
         require(ds not in lucene.parents or not lucene.relative_to(ds).parts[0].startswith('Data-'),
                 'unsafe_text_index_path', 'Lucene directory cannot be in active TDB2 files')
         owner = lucene/'.loader-owner.json'
         require(not lucene.exists() or lucene.is_dir(), 'unsafe_text_index_path')
         if lucene.exists() and any(lucene.iterdir()):
-            require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
             require(skip, 'text_index_exists')
             require(owned_text_index(owner, ds, lucene), 'text_index_unmanaged',
                     'move previous Lucene files aside offline before reindexing')
