@@ -78,6 +78,7 @@ def plan(base, store, cfg, *, skip, spatial, text):
 if __name__ == '__main__':
     # Discovery-only server startup, under the exclusive base lock. Don't add
     # a timeout to an established deployment that intentionally has no file.
+    # Like the entrypoint, ignore the lost+found of a freshly formatted volume.
     base = Path(os.environ['FUSEKI_BASE'])
-    if not any(base.iterdir()):
+    if all(p.name == 'lost+found' for p in base.iterdir()):
         seed_settings(base, Path(os.environ['FUSEKI_HOME']))

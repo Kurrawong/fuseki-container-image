@@ -16,7 +16,7 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "FAIL: $*" >&2; docker logs "$name" >&2 2>&1 || :; exit 1; }
-mkdir "$tmp"/{legacy,fresh,cwd,ro,bundled,templates,thread}
+mkdir "$tmp"/{legacy,fresh,formatted,cwd,ro,bundled,templates,thread}
 chmod 777 "$tmp"/{legacy,fresh,cwd,ro,thread}
 # THREADS is a loader setting; a bad shared value must not break the server.
 common=(-e ADMIN_PASSWORD -e JAVA_OPTS=-Xmx256m -e THREADS=auto)
@@ -104,20 +104,41 @@ serve "$tmp/fresh" -- --port=3031
 stop
 port=3030
 
-## Relative database paths resolve from the caller's working directory.
-mkdir -p "$tmp/cwd/site"
+## A freshly formatted volume's lost+found does not make the base look legacy.
+mkdir -p "$tmp/formatted/lost+found"
+chmod 777 "$tmp/formatted"
+serve "$tmp/formatted"
+has_config /fuseki/config.ttl || fail "lost+found base not treated as fresh"
+stop
+docker run --rm --entrypoint cat "$image" /opt/fuseki/defaults/config.ttl | cmp -s - "$tmp/formatted/config.ttl" || fail "lost+found base not seeded with the image settings"
+
+## Discovery mode keeps the caller's working directory, as 6.2 did.
+serve "$tmp/fresh" -w /tmp
+[[ $(docker exec "$name" readlink /proc/1/cwd) == /tmp ]] || fail "discovery mode ignored docker run -w"
+stop
+
+## Explicit ASSEMBLER: build and serve both run from the assembler's directory,
+## so a relative store path names the same files in both modes, whatever -w says.
+mkdir -p "$tmp/cwd/site" "$tmp/rdf"
+chmod 777 "$tmp/cwd/site"
 cat > "$tmp/cwd/site/site.ttl" <<'TTL'
 PREFIX f: <http://jena.apache.org/fuseki#>
 PREFIX t: <http://jena.apache.org/2016/tdb#>
 [] a f:Service; f:name "rel"; f:endpoint [ f:name "query"; f:operation f:query ];
    f:dataset [ a t:DatasetTDB2; t:location "databases/rel" ] .
 TTL
-serve "$tmp/cwd" -w /fuseki -e ASSEMBLER=site/site.ttl
+printf '<urn:rel:s> <urn:rel:p> "built" .\n' > "$tmp/rdf/data.nt"
+chmod -R a+rX "$tmp/rdf"
+docker run --rm -v "$tmp/cwd:/fuseki" -v "$tmp/rdf:/rdf:ro" -w /tmp -e ASSEMBLER=site/site.ttl "$image" build >/dev/null ||
+  fail "relative ASSEMBLER build"
+test -d "$tmp/cwd/site/databases/rel" || fail "build did not resolve the store from the assembler directory"
+serve "$tmp/cwd" -w /tmp -e ASSEMBLER=site/site.ttl
 has_config /fuseki/site/site.ttl || fail "relative ASSEMBLER"
-[[ $(docker exec "$name" readlink /proc/1/cwd) == /fuseki ]] || fail "docker run -w ignored"
+[[ $(docker exec "$name" readlink /proc/1/cwd) == /fuseki/site ]] || fail "server not in the assembler directory"
+http -G --data-urlencode 'query=ASK { <urn:rel:s> <urn:rel:p> "built" }' -H 'Accept: application/sparql-results+json' \
+  "localhost:$port/rel/query" | jq -e '.boolean == true' >/dev/null || fail "server did not open the built store"
 stop
-test -d "$tmp/cwd/databases/rel" || fail "relative location not resolved from working directory"
-test ! -e "$tmp/cwd/site/databases" || fail "relative location resolved from assembler directory"
+test ! -e "$tmp/cwd/databases/rel" || fail "relative location resolved outside the assembler directory"
 
 ## Bundled configuration/templates from a derived image: copied when possible,
 ## a read-only destination only warns.
@@ -143,4 +164,4 @@ docker logs "$name" 2>&1 | grep -q 'bundled /opt/fuseki/configuration was not co
 http "localhost:$port/\$/datasets" | jq -e '[.datasets[]."ds.name"] == ["/operator"]' >/dev/null || fail "operator file replaced"
 docker exec "$name" test -f /fuseki/templates/config-site || fail "templates skipped after configuration warning"
 stop
-printf 'Entrypoint dispatch, legacy/fresh timeout, working directory and bundle checks passed.\n'
+printf 'Entrypoint dispatch, legacy/fresh timeout, working directory, relative assembler and bundle checks passed.\n'

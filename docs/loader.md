@@ -15,7 +15,7 @@ Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh,
 
 | Variable | Meaning and default |
 | --- | --- |
-| `ASSEMBLER` | Local RDF assembler (typically Turtle); default `$FUSEKI_BASE/config.ttl`. An explicitly named missing file is an error. Relative assembler names on the image entrypoint are relative to `FUSEKI_BASE` (default `/fuseki`). Both modes run from the assembler's directory, or the base if unset. |
+| `ASSEMBLER` | Local RDF assembler (typically Turtle); default `$FUSEKI_BASE/config.ttl`. An explicitly named missing file is an error. Relative assembler names on the image entrypoint are relative to `FUSEKI_BASE` (default `/fuseki`). With `ASSEMBLER` set, `build` and `serve` both run from the resolved assembler's directory. Without it, `build` runs from the base while the discovery-mode server keeps the container's working directory. |
 | `DATASET` | Output TDB2 directory. Overrides the assembler location. With no assembler or only a `fuseki:Server` settings file, defaults to `$FUSEKI_BASE/databases/ds`. An override doesn't rewrite the assembler for serving. |
 | `RDF_DIR` | Input tree, default `/rdf`. Recursively selects regular `.nt`, `.ttl`, `.rdf` (RDF/XML), `.nq`, `.trig`, optionally `.gz`, case insensitive. Ignores other files and symlinks; no supported files is an error. Stage input updates before starting a generation. |
 | `GRAPH` | Optional **absolute graph IRI** for triples files only. N-Quads and TriG retain all original graphs, including their default graph. |
@@ -38,7 +38,7 @@ Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh,
 
 ## Validation, indexing and recovery
 
-ARQ reads RDF properties, not text patterns. Use one typed `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a disk `tdb2:location`. A Fuseki service can point at it through `text:dataset` and `geosparql:dataset` wrappers. Multiple stores, text/geo configurations of the same kind, ambiguous paths and broken/cyclic wrapper chains are rejected, even with a dataset override. Use local, self-contained trusted assemblers. Relative filename **literals** use the process working directory; relative **IRIs** resolve per RDF base rules. Use absolute paths if moving the assembler. Give `text:entityMap` a named IRI, not an anonymous node, for Jena's textindexer.
+ARQ reads RDF properties, not text patterns. Use one typed `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a disk `tdb2:location`. A Fuseki service can point at it through `text:dataset` and `geosparql:dataset` wrappers. Multiple stores, text/geo configurations of the same kind, ambiguous paths and broken/cyclic wrapper chains are rejected, even with a dataset override. Use local, self-contained trusted assemblers. Relative filename **literals** use the process working directory (the assembler's directory, see `ASSEMBLER`); relative **IRIs** resolve per RDF base rules. Use absolute paths if moving the assembler. Give `text:entityMap` a named IRI, not an anonymous node, for Jena's textindexer.
 
 Each worker decompresses and scans the **whole decoded byte stream** for NUL, then runs RIOT in strict, checked streaming mode. Relative input IRIs use the original input file URI. Only private, normalized snapshots are loaded. Original paths (including spaces, quotes or newlines) are never evaluated by a shell. A decoding, syntax or preflight error leaves the target untouched. An ordinary load requires an absent or empty dataset; no implicit overwrite, recursive chmod/chown, or append.
 

@@ -41,7 +41,8 @@ esac
 config_marker="$FUSEKI_BASE/.apply-config-ttl"
 fresh=false
 if [ -d "$FUSEKI_BASE" ] && [ -r "$FUSEKI_BASE" ]; then
-    entries=$(ls -A "$FUSEKI_BASE")
+    # A freshly formatted ext4 volume (e.g. a Kubernetes PVC) holds lost+found.
+    entries=$(ls -A "$FUSEKI_BASE" | grep -vx 'lost+found' || :)
     if [ -z "$entries" ] || { [ "$entries" = config.ttl ] && cmp -s "$FUSEKI_BASE/config.ttl" "$FUSEKI_HOME/defaults/config.ttl"; }; then
         fresh=true
     fi
@@ -66,15 +67,19 @@ flock -n 9 || { echo "FUSEKI_BASE is in use: $FUSEKI_BASE" >&2; exit 1; }
 if [ "$mode" = spatial-index ]; then exec "$FUSEKI_HOME/spatial-index" "$@"; fi
 FUSEKI_RUNTIME_ROLE=serve
 . "$FUSEKI_HOME/runtime-options.sh"
-# Keep the caller's working directory (image default /, or `docker run -w`):
-# relative database paths resolve exactly as they did in 6.2.
+workdir=
 if [ -n "${ASSEMBLER:-}" ]; then
     case "$ASSEMBLER" in /*) ;; *) ASSEMBLER="$FUSEKI_BASE/$ASSEMBLER" ;; esac
     ASSEMBLER=$(realpath -e "$ASSEMBLER")
     export ASSEMBLER
+    # The loader runs from the (resolved) assembler's directory, so relative
+    # store and index paths in it must resolve the same way when serving.
+    workdir=${ASSEMBLER%/*}; workdir=${workdir:-/}
     mark_fresh  # keeps the base consistent if ASSEMBLER is later dropped
     set -- "--config=$ASSEMBLER" "$@"
 else
+    # Discovery mode keeps the caller's working directory (image default /, or
+    # `docker run -w`): relative paths resolve exactly as they did in 6.2.
     # Empty bind mounts don't get Docker's named-volume copy of config.ttl.
     if [ ! -e "$FUSEKI_BASE/config.ttl" ]; then python3 -B "$FUSEKI_HOME/loader/default_service.py"; fi
     mark_fresh
@@ -135,6 +140,7 @@ case "${FUSEKI_DATASET_INFO:-false}" in
   false) ;;
   *) echo 'FUSEKI_DATASET_INFO must be true or false' >&2; exit 2 ;;
 esac
+if [ -n "$workdir" ]; then cd -- "$workdir"; fi
 
 exec \
   "${JAVA_HOME}/bin/java" \

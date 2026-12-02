@@ -19,6 +19,7 @@ docker run --rm --entrypoint python3 -v "$PWD:/src:ro" -w /src "$FUSEKI_TEST_IMA
 python3 -B scripts/dataset-info-test.py
 scripts/fuseki-shiro-test.sh
 timeout -k 30s 15m bash tests/runtime/test-default-service.sh
+timeout -k 30s 15m bash tests/runtime/test-entrypoint.sh
 compose up --no-build --pull never -d
 [[ $(docker inspect -f '{{.Image}}' "$(compose ps -q fuseki)") == "$FUSEKI_TEST_IMAGE" ]]
 SMOKE_DYNAMIC_PORT=1 scripts/fuseki-smoke-test.sh

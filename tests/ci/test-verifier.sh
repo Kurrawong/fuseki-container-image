@@ -35,10 +35,10 @@ echo "$stage" >> calls
 MOCK
 chmod +x bin/*
 for stage in bin/python3 scripts/{fuseki-shiro-test,fuseki-smoke-test,build-serve-test}.sh \
-    tests/runtime/test-default-service.sh tests/spatial/test-refresh.sh tests/systemd/test-manage.sh examples/access/smoke.sh; do
+    tests/runtime/{test-default-service,test-entrypoint}.sh tests/spatial/test-refresh.sh tests/systemd/test-manage.sh examples/access/smoke.sh; do
   cp bin/check "$stage"
 done
-critical=(test-default-service.sh test-refresh.sh smoke.sh test-manage.sh)
+critical=(test-default-service.sh test-entrypoint.sh test-refresh.sh smoke.sh test-manage.sh)
 # Survives inherited loader preferences; malformed/NUL cases depend on the unset path.
 USE_XLOADER=true "$repo/scripts/verify-image.sh"
 for stage in "${critical[@]}" build-serve-test.sh:unset build-serve-test.sh:true; do
