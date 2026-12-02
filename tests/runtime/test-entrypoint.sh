@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Entrypoint compatibility checks for 6.2 deployments. Run against a built
+# image; no published ports, HTTP runs on container loopback.
+set -euo pipefail
+: "${FUSEKI_TEST_IMAGE:?set to the local image to verify}"
+image=$FUSEKI_TEST_IMAGE
+tmp=$(mktemp -d)
+name="fuseki-entrypoint-${tmp##*.}-$$"
+volume=$(docker volume create)
+export ADMIN_PASSWORD="Entrypoint-Test!$(basename "$tmp")-41"
+cleanup() {
+  docker rm -f "$name" >/dev/null 2>&1 || :
+  docker volume rm "$volume" >/dev/null 2>&1 || :
+  docker run --rm -u 0 -v "$tmp:/scratch" --entrypoint chown "$image" -R "$(id -u):$(id -g)" /scratch
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+fail() { echo "FAIL: $*" >&2; docker logs "$name" >&2 2>&1 || :; exit 1; }
+mkdir "$tmp"/{legacy,fresh,cwd,ro,bundled,templates,thread}
+chmod 777 "$tmp"/{legacy,fresh,cwd,ro,thread}
+# THREADS is a loader setting; a bad shared value must not break the server.
+common=(-e ADMIN_PASSWORD -e JAVA_OPTS=-Xmx256m -e THREADS=auto)
+port=3030
+serve() { # serve BASE [docker options...] -- [command...]
+  local base=$1; shift
+  local opts=()
+  while [[ $# -gt 0 && $1 != -- ]]; do opts+=("$1"); shift; done
+  [[ $# -gt 0 ]] && shift
+  docker run -d --name "$name" "${common[@]}" -v "$base:/fuseki" "${opts[@]}" "$image" "$@" >/dev/null
+  for ((i=0;i<60;i++)); do
+    if docker exec "$name" curl -fsS "localhost:$port/\$/ping" >/dev/null 2>&1; then return; fi
+    sleep 1
+  done
+  fail "server did not start"
+}
+stop() { docker rm -f "$name" >/dev/null; }
+cmdline() { docker exec "$name" sh -c 'tr "\000" "\n" < /proc/1/cmdline'; }
+has_config() { cmdline | grep -qx -- "--config=$1"; }
+http() { docker exec "$name" curl -sS -u "admin:$ADMIN_PASSWORD" "$@"; }
+# A 4-way cross join over 300 triples runs for minutes unless a timeout fires.
+heavy_query() {
+  http -XPOST --data 'dbName=m&dbType=mem' "localhost:$port/\$/datasets" -o /dev/null
+  http -XPOST --data-urlencode "update=INSERT DATA { $(for i in $(seq 300); do printf '<urn:s%d> <urn:p> %d . ' "$i" "$i"; done) }" "localhost:$port/m/update" -o /dev/null
+  http --max-time 6 -o /dev/null -w '%{http_code}' -G \
+    --data-urlencode 'query=SELECT (COUNT(*) AS ?n) { ?a ?p ?b . ?c ?q ?d . ?e ?r ?f . ?g ?s ?h }' "localhost:$port/m/query" 2>/dev/null || :
+}
+
+## Command dispatch
+[[ $(docker run --rm "$image" echo dispatched) == dispatched ]] || fail "arbitrary command"
+docker run --rm "$image" riot --version | grep -q 'RIOT' || fail "Jena CLI tool"
+[[ $(docker run --rm -e THREADS=bogus "$image" sh -c 'echo "$PWD ${JVM_ARGS%% *}"') == '/ -Xmx'* ]] ||
+  fail "commands get single-JVM defaults and keep the image working directory despite THREADS"
+# Legacy `command: /opt/fuseki/entrypoint.sh` and repeated self references must
+# not recurse; whatever follows them is dispatched normally.
+[[ $(docker run --rm "$image" /opt/fuseki/entrypoint.sh entrypoint.sh echo once) == once ]] || fail "self reference"
+if docker run --rm "$image" no-such-command 2>/dev/null; then fail "unknown command succeeded"; fi
+# Build still validates THREADS (and fails before touching the base).
+if docker run --rm -e THREADS=0 -v "$tmp/thread:/fuseki" "$image" build >/dev/null 2>&1; then fail "THREADS=0 build"; fi
+test -z "$(ls -A "$tmp/thread" | grep -vx .apply-config-ttl)" || fail "invalid build wrote to base"
+
+## Legacy 6.2 base: config.ttl exists alongside Fuseki's directories. 6.2 never
+## applied it, so neither the stock nor an edited copy may suddenly time out.
+docker run --rm -v "$tmp/legacy:/fuseki" --entrypoint sh "$image" -ec '
+  cp "$FUSEKI_HOME/defaults/config.ttl" /fuseki/config.ttl
+  mkdir /fuseki/configuration /fuseki/databases /fuseki/system_files /fuseki/templates'
+serve "$tmp/legacy" -- /opt/fuseki/entrypoint.sh   # the 6.2 CMD
+! has_config /fuseki/config.ttl || fail "legacy stock config.ttl applied"
+docker logs "$name" 2>&1 | grep -q 'not applying /fuseki/config.ttl' || fail "missing legacy notice"
+[[ $(docker exec "$name" readlink /proc/1/cwd) == / ]] || fail "server cwd changed"
+stop
+sed -i 's/"30000"/"500"/' "$tmp/legacy/config.ttl"
+serve "$tmp/legacy"
+! has_config /fuseki/config.ttl || fail "legacy edited config.ttl applied"
+[[ $(heavy_query) == 000 ]] || fail "legacy base gained a query timeout"
+stop
+test ! -e "$tmp/legacy/.apply-config-ttl" || fail "legacy base was marked"
+# Explicit selection still works on a legacy base, either per run or persistently.
+serve "$tmp/legacy" -- serve --config=/fuseki/config.ttl
+has_config /fuseki/config.ttl || fail "explicit --config dropped"
+code=$(heavy_query); [[ $code =~ ^[45] ]] || fail "explicit config timeout not applied ($code)"
+stop
+touch "$tmp/legacy/.apply-config-ttl"
+serve "$tmp/legacy"
+has_config /fuseki/config.ttl || fail "opt-in marker ignored"
+stop
+
+## Fresh bases get the intended timeout, also after the operator edits it.
+serve "$volume"
+has_config /fuseki/config.ttl || fail "fresh named volume"
+docker exec "$name" test -f /fuseki/.apply-config-ttl || fail "fresh volume not marked"
+stop
+serve "$tmp/fresh"
+has_config /fuseki/config.ttl || fail "fresh bind mount"
+stop
+sed -i 's/"30000"/"500"/' "$tmp/fresh/config.ttl"
+serve "$tmp/fresh"
+has_config /fuseki/config.ttl || fail "edited config on 6.3 base"
+code=$(heavy_query); [[ $code =~ ^[45] ]] || fail "edited timeout not applied ($code)"
+stop
+# Leading options go to the default server; forwarded options disable the implicit config.
+port=3031
+serve "$tmp/fresh" -- --port=3031
+! has_config /fuseki/config.ttl || fail "implicit config added to forwarded options"
+stop
+port=3030
+
+## Relative database paths resolve from the caller's working directory.
+mkdir -p "$tmp/cwd/site"
+cat > "$tmp/cwd/site/site.ttl" <<'TTL'
+PREFIX f: <http://jena.apache.org/fuseki#>
+PREFIX t: <http://jena.apache.org/2016/tdb#>
+[] a f:Service; f:name "rel"; f:endpoint [ f:name "query"; f:operation f:query ];
+   f:dataset [ a t:DatasetTDB2; t:location "databases/rel" ] .
+TTL
+serve "$tmp/cwd" -w /fuseki -e ASSEMBLER=site/site.ttl
+has_config /fuseki/site/site.ttl || fail "relative ASSEMBLER"
+[[ $(docker exec "$name" readlink /proc/1/cwd) == /fuseki ]] || fail "docker run -w ignored"
+stop
+test -d "$tmp/cwd/databases/rel" || fail "relative location not resolved from working directory"
+test ! -e "$tmp/cwd/site/databases" || fail "relative location resolved from assembler directory"
+
+## Bundled configuration/templates from a derived image: copied when possible,
+## a read-only destination only warns.
+cat > "$tmp/bundled/extra.ttl" <<'TTL'
+PREFIX f: <http://jena.apache.org/fuseki#>
+PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
+[] a f:Service; f:name "bundled"; f:endpoint [ f:name "query"; f:operation f:query ];
+   f:dataset [ a ja:MemoryDataset ] .
+TTL
+printf '# bundled template\n' > "$tmp/templates/config-site"
+bundles=(-v "$tmp/bundled:/opt/fuseki/configuration:ro" -v "$tmp/templates:/opt/fuseki/templates:ro")
+serve "$tmp/fresh" "${bundles[@]}"
+docker exec "$name" test -f /fuseki/configuration/extra.ttl || fail "bundled configuration not copied"
+http "localhost:$port/\$/datasets" | jq -e '[.datasets[]."ds.name"] | index("/bundled")' >/dev/null || fail "bundled service not served"
+docker exec "$name" test -f /fuseki/templates/config-site || fail "bundled templates not copied"
+stop
+# An operator's read-only file in configuration/ wins over the bundle. (Fuseki
+# itself requires the configuration/ directory to be writable.)
+mkdir -m 777 "$tmp/ro/configuration"
+sed 's/"bundled"/"operator"/' "$tmp/bundled/extra.ttl" > "$tmp/operator.ttl"
+serve "$tmp/ro" "${bundles[@]}" -v "$tmp/operator.ttl:/fuseki/configuration/extra.ttl:ro"
+docker logs "$name" 2>&1 | grep -q 'bundled /opt/fuseki/configuration was not copied' || fail "no read-only warning"
+http "localhost:$port/\$/datasets" | jq -e '[.datasets[]."ds.name"] == ["/operator"]' >/dev/null || fail "operator file replaced"
+docker exec "$name" test -f /fuseki/templates/config-site || fail "templates skipped after configuration warning"
+stop
+printf 'Entrypoint dispatch, legacy/fresh timeout, working directory and bundle checks passed.\n'

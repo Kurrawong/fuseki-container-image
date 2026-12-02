@@ -26,7 +26,9 @@ docker run --rm --memory=512m --cpus=1 --entrypoint sh "$image" -eu -c '
     (THREADS=2; FUSEKI_RUNTIME_ROLE=build; . "$options"; test "$JAVA_OPTS" = "-Xmx128m -XX:ActiveProcessorCount=1")
     (THREADS=256; FUSEKI_RUNTIME_ROLE=serve; . "$options"; test "$JAVA_OPTS" = "-Xmx256m -XX:ActiveProcessorCount=1")
     for n in 0 01 -1 257 18446744073709551617 bad; do
-      if (THREADS=$n; FUSEKI_RUNTIME_ROLE=serve; . "$options") 2>/dev/null; then exit 1; fi
+      if (THREADS=$n; FUSEKI_RUNTIME_ROLE=build; . "$options") 2>/dev/null; then exit 1; fi
+      # Only the loader uses THREADS; a shared bad value must not stop serving.
+      (THREADS=$n; FUSEKI_RUNTIME_ROLE=serve; . "$options"; test "$THREADS" = "$n")
     done
 ' runtime-options build
 server_args=()
@@ -77,6 +79,8 @@ for base in "$volume" "$tmp/bind"; do
   build "$base"
   serve "$base"
   [[ $(registry) == '["/ds"]' ]]
+  # A fallback build on a fresh base opts it into the image settings too.
+  stock_timeout
   [[ $(docker exec "$name" curl -sS -o /dev/null -w '%{http_code}' -G --data-urlencode "query=$question" localhost:3030/ds/query) == 401 ]]
   check_query ds
   stop
