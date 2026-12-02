@@ -7,14 +7,26 @@ image=$FUSEKI_TEST_IMAGE
 tmp=$(mktemp -d)
 name="fuseki-entrypoint-${tmp##*.}-$$"
 volume=$(docker volume create)
+baked="fuseki-entrypoint-baked:${tmp##*.}-$$"
 export ADMIN_PASSWORD="Entrypoint-Test!$(basename "$tmp")-41"
 cleanup() {
   docker rm -f "$name" >/dev/null 2>&1 || :
   docker volume rm "$volume" >/dev/null 2>&1 || :
-  docker run --rm -u 0 -v "$tmp:/scratch" --entrypoint chown "$image" -R "$(id -u):$(id -g)" /scratch
+  docker image rm "$baked" >/dev/null 2>&1 || :
+  # Container-written files belong to the image user, not necessarily the caller
+  # (CI runners are not UID 1000). Hand them back so the host can delete them.
+  docker run --rm -u 0 -v "$tmp:/scratch" --entrypoint chown "$image" -R "$(id -u):$(id -g)" /scratch || :
   rm -rf "$tmp"
 }
 trap cleanup EXIT
+# Read or edit what the server wrote as the image's own user, at the same path,
+# so the host's UID never matters and file ownership stays as in production.
+# Only the scratch root is opened up (mktemp -d is 0700) so that user can reach
+# the bind-mounted bases inside it.
+chmod 755 "$tmp"
+as_owner() { # as_owner SCRIPT [ARG...]
+  docker run --rm -v "$tmp:$tmp" -w "$tmp" --entrypoint sh "$image" -ec "$1" as_owner "${@:2}"
+}
 fail() { echo "FAIL: $*" >&2; docker logs "$name" >&2 2>&1 || :; exit 1; }
 mkdir "$tmp"/{legacy,fresh,formatted,cwd,ro,bundled,templates,thread}
 chmod 777 "$tmp"/{legacy,fresh,cwd,ro,thread}
@@ -56,7 +68,7 @@ docker run --rm "$image" riot --version | grep -q 'RIOT' || fail "Jena CLI tool"
 if docker run --rm "$image" no-such-command 2>/dev/null; then fail "unknown command succeeded"; fi
 # Build still validates THREADS (and fails before touching the base).
 if docker run --rm -e THREADS=0 -v "$tmp/thread:/fuseki" "$image" build >/dev/null 2>&1; then fail "THREADS=0 build"; fi
-test -z "$(ls -A "$tmp/thread" | grep -vx .apply-config-ttl)" || fail "invalid build wrote to base"
+test -z "$(as_owner 'ls -A thread' | grep -vx .apply-config-ttl)" || fail "invalid build wrote to base"
 
 ## Legacy 6.2 base: config.ttl exists alongside Fuseki's directories. 6.2 never
 ## applied it, so neither the stock nor an edited copy may suddenly time out.
@@ -68,18 +80,18 @@ serve "$tmp/legacy" -- /opt/fuseki/entrypoint.sh   # the 6.2 CMD
 docker logs "$name" 2>&1 | grep -q 'not applying /fuseki/config.ttl' || fail "missing legacy notice"
 [[ $(docker exec "$name" readlink /proc/1/cwd) == / ]] || fail "server cwd changed"
 stop
-sed -i 's/"30000"/"500"/' "$tmp/legacy/config.ttl"
+as_owner 'sed -i "s/\"30000\"/\"500\"/" legacy/config.ttl'
 serve "$tmp/legacy"
 ! has_config /fuseki/config.ttl || fail "legacy edited config.ttl applied"
 [[ $(heavy_query) == 000 ]] || fail "legacy base gained a query timeout"
 stop
-test ! -e "$tmp/legacy/.apply-config-ttl" || fail "legacy base was marked"
+as_owner 'test ! -e legacy/.apply-config-ttl' || fail "legacy base was marked"
 # Explicit selection still works on a legacy base, either per run or persistently.
 serve "$tmp/legacy" -- serve --config=/fuseki/config.ttl
 has_config /fuseki/config.ttl || fail "explicit --config dropped"
 code=$(heavy_query); [[ $code =~ ^[45] ]] || fail "explicit config timeout not applied ($code)"
 stop
-touch "$tmp/legacy/.apply-config-ttl"
+as_owner 'touch legacy/.apply-config-ttl'
 serve "$tmp/legacy"
 has_config /fuseki/config.ttl || fail "opt-in marker ignored"
 stop
@@ -92,7 +104,7 @@ stop
 serve "$tmp/fresh"
 has_config /fuseki/config.ttl || fail "fresh bind mount"
 stop
-sed -i 's/"30000"/"500"/' "$tmp/fresh/config.ttl"
+as_owner 'sed -i "s/\"30000\"/\"500\"/" fresh/config.ttl'
 serve "$tmp/fresh"
 has_config /fuseki/config.ttl || fail "edited config on 6.3 base"
 code=$(heavy_query); [[ $code =~ ^[45] ]] || fail "edited timeout not applied ($code)"
@@ -110,7 +122,7 @@ chmod 777 "$tmp/formatted"
 serve "$tmp/formatted"
 has_config /fuseki/config.ttl || fail "lost+found base not treated as fresh"
 stop
-docker run --rm --entrypoint cat "$image" /opt/fuseki/defaults/config.ttl | cmp -s - "$tmp/formatted/config.ttl" || fail "lost+found base not seeded with the image settings"
+as_owner 'cmp -s /opt/fuseki/defaults/config.ttl formatted/config.ttl' || fail "lost+found base not seeded with the image settings"
 
 ## Discovery mode keeps the caller's working directory, as 6.2 did.
 serve "$tmp/fresh" -w /tmp
@@ -131,14 +143,14 @@ printf '<urn:rel:s> <urn:rel:p> "built" .\n' > "$tmp/rdf/data.nt"
 chmod -R a+rX "$tmp/rdf"
 docker run --rm -v "$tmp/cwd:/fuseki" -v "$tmp/rdf:/rdf:ro" -w /tmp -e ASSEMBLER=site/site.ttl "$image" build >/dev/null ||
   fail "relative ASSEMBLER build"
-test -d "$tmp/cwd/site/databases/rel" || fail "build did not resolve the store from the assembler directory"
+as_owner 'test -d cwd/site/databases/rel' || fail "build did not resolve the store from the assembler directory"
 serve "$tmp/cwd" -w /tmp -e ASSEMBLER=site/site.ttl
 has_config /fuseki/site/site.ttl || fail "relative ASSEMBLER"
 [[ $(docker exec "$name" readlink /proc/1/cwd) == /fuseki/site ]] || fail "server not in the assembler directory"
 http -G --data-urlencode 'query=ASK { <urn:rel:s> <urn:rel:p> "built" }' -H 'Accept: application/sparql-results+json' \
   "localhost:$port/rel/query" | jq -e '.boolean == true' >/dev/null || fail "server did not open the built store"
 stop
-test ! -e "$tmp/cwd/databases/rel" || fail "relative location resolved outside the assembler directory"
+as_owner 'test ! -e cwd/databases/rel' || fail "relative location resolved outside the assembler directory"
 
 ## Bundled configuration/templates from a derived image: copied when possible,
 ## a read-only destination only warns.
@@ -159,9 +171,33 @@ stop
 # itself requires the configuration/ directory to be writable.)
 mkdir -m 777 "$tmp/ro/configuration"
 sed 's/"bundled"/"operator"/' "$tmp/bundled/extra.ttl" > "$tmp/operator.ttl"
+chmod -R a+rX "$tmp"/{bundled,templates,operator.ttl}
 serve "$tmp/ro" "${bundles[@]}" -v "$tmp/operator.ttl:/fuseki/configuration/extra.ttl:ro"
 docker logs "$name" 2>&1 | grep -q 'bundled /opt/fuseki/configuration was not copied' || fail "no read-only warning"
 http "localhost:$port/\$/datasets" | jq -e '[.datasets[]."ds.name"] == ["/operator"]' >/dev/null || fail "operator file replaced"
 docker exec "$name" test -f /fuseki/templates/config-site || fail "templates skipped after configuration warning"
 stop
-printf 'Entrypoint dispatch, legacy/fresh timeout, working directory, relative assembler and bundle checks passed.\n'
+
+## docker build --build-arg JAVA_OPTS: the final stage must declare it (empty by
+## default), and a baked value takes the same precedence as -e JAVA_OPTS. A
+## committed layer stands in for a rebuild: same ENV, no builder or registry.
+docker image inspect -f '{{json .Config.Env}}' "$image" | jq -e 'index("JAVA_OPTS=")' >/dev/null ||
+  fail "image does not declare an empty JAVA_OPTS default"
+docker create --name "$name" "$image" >/dev/null
+docker commit --change 'ENV JAVA_OPTS=-Xmx77m' "$name" "$baked" >/dev/null
+docker rm "$name" >/dev/null
+opts() { docker run --rm "$@" sh -c 'echo "$JAVA_OPTS|$JVM_ARGS"'; }
+[[ $(opts "$baked") == '-Xmx77m|-Xmx77m' ]] || fail "baked JAVA_OPTS not the default for both"
+[[ $(opts -e JVM_ARGS=-Xmx55m "$baked") == '-Xmx77m|-Xmx55m' ]] || fail "JVM_ARGS changed baked server options"
+[[ $(opts -e JAVA_OPTS=-Xmx66m "$baked") == '-Xmx66m|-Xmx66m' ]] || fail "runtime JAVA_OPTS did not replace baked value"
+[[ $(opts -e JAVA_OPTS= "$baked") == '-Xmx'*' -XX:ActiveProcessorCount='*'|-Xmx'* ]] || fail "empty JAVA_OPTS did not restore automatic sizing"
+[[ $(opts -e JAVA_OPTS= -e JVM_ARGS=-Xmx55m "$baked") == '-Xmx55m|-Xmx55m' ]] || fail "empty JAVA_OPTS ignored JVM_ARGS"
+docker run -d --name "$name" -e ADMIN_PASSWORD "$baked" >/dev/null
+for ((i=0;i<60;i++)); do
+  if docker exec "$name" curl -fsS "localhost:3030/\$/ping" >/dev/null 2>&1; then break; fi
+  sleep 1
+done
+cmdline | grep -qx -- -Xmx77m || fail "server did not use baked JAVA_OPTS"
+! cmdline | grep -q -- '-XX:ActiveProcessorCount' || fail "server added automatic flags to baked JAVA_OPTS"
+stop
+printf 'Entrypoint dispatch, legacy/fresh timeout, working directory, relative assembler, bundle and baked JAVA_OPTS checks passed.\n'
