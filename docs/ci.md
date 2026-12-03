@@ -1,22 +1,28 @@
 # Verify an image
 
-From the repository root on Linux with rootful local Docker, Compose ≥2.24.4, Bash, Python 3, coreutils, curl, jq and openssl:
+If you maintain this image, use the local verifier after changing the Dockerfile, loader, entrypoint or packaged modules. It tells you whether that **specific local image** passes the repository's behavior checks; it doesn't publish anything or certify your deployment. If you're just starting a released image, use the [server quickstart](../README.md#run-the-server) and check a known answer on your own data instead.
+
+## Run the behavior checks locally
+
+From the repository root, use Linux with rootful local Docker (bridge networking, loopback port publishing and memory limits), Compose ≥2.24.4, Bash, Python 3.11+, coreutils, curl, jq and OpenSSL. If you already have the image to test, skip the build and substitute its local tag on the second line.
 
 ```sh
 docker build -t fuseki-ci:local docker/
 FUSEKI_TEST_IMAGE=fuseki-ci:local scripts/verify-image.sh
 ```
 
-The verifier does not build, publish or run Trivy. It pins the local image ID and uses disposable stores and loopback ports. The systemd helper test uses private Docker volumes without `sudo`; its metadata belongs to the user running the test. It simulates systemctl, not a host service installation.
+The [verifier](../scripts/verify-image.sh) resolves the tag to a local image ID and checks Compose started that image. Expect exit zero only after loader and dataset-info tests, blank/default-built server startup, authentication and Shiro checks, GeoSPARQL after restart, and queries over data loaded with both `tdbloader` and `xloader`. It also checks the three access policies, spatial refresh, and VM promotion/rollback. These tests use disposable stores. The VM helper test uses real Docker volumes and a `systemctl` stand-in, **not** installed host units. The verifier does not run Trivy.
 
-**Behavior gates:** loader and dataset-info unit/HTTP tests; default no-command server on blank storage and after a default build; auth, overrides and Shiro lifecycle; GeoSPARQL smoke after restart; `build` and xloader followed by authenticated queries against persisted triples, quads, text and spatial indexes. CI also exercises the systemd promotion/rollback, spatial refresh, and three access-policy examples against the same image. Any failure or timeout blocks release.
+**Documentation-only edits:** From the same directory, run `python3 tests/docs/check_guides.py` (Git, Pandoc, Bash and sh). It checks local Markdown links/anchors and shell-block **syntax**; it doesn't execute examples or check external sites. Exercise changed commands against a disposable instance too.
 
-**Security and upgrades:** PR, scheduled and manual CI build `docker/` once per native Linux architecture (amd64 and arm64). Trivy scans the built image; HIGH or CRITICAL findings (including unfixed ones), database errors and missing scans are not passes. Tests still run on a scan failure. Require both architecture checks in branch protection. Dependabot proposes weekly base image and Actions updates. Scheduled/manual CI also runs `python3 scripts/check-jena.py` against stable Jena releases in Maven Central; review version and checksum pins in a PR.
+## What hosted CI adds
+
+For a PR or a scheduled/manual check, the [image workflow](../.github/workflows/image.yml) builds once per native Linux architecture (amd64 and arm64) and loads the OCI artifact into Docker for testing. Trivy scans that image; HIGH/CRITICAL vulnerabilities (including unfixed ones), scan errors or a missing scan are not passes. Behavior checks are still attempted if the scan fails. Configure both architecture checks in branch protection; the workflow can't verify your repository settings. Dependabot is configured for weekly base image and Actions updates. Scheduled/manual [CI](../.github/workflows/ci.yml) also checks stable Jena releases in Maven Central; review version and checksum changes in a PR.
 
 ## Release policy
 
-Only a published GitHub release matching the built `JENA_VERSION` plus a canonical numeric image revision (e.g. `6.3.0-0`) may publish. Use that full tag or pin the digest. There are **no moving major, minor or `latest` tags**; existing aliases are not updated or deleted. Use a new revision for changed content.
+Only release maintainers need this step. A branch, PR, local build or passing verifier does **not** publish a tag. The [release workflow](../.github/workflows/release.yml) runs on a published GitHub release whose tag must match the built `JENA_VERSION` plus a canonical numeric image revision (e.g. `6.3.0-0`). On success the tag points to **one verified two-architecture index** in GHCR. Use the full version or pin the digest; the workflow creates no `latest`, major or minor aliases and doesn't remove old tags.
 
-Both read-only build jobs scan/test the native image loaded from their OCI artifact, then transfer the full layout, including BuildKit provenance, as a workflow-local artifact (two-day retention). Only the promotion job can write packages. It checks the two tested digests, assembles the index without rebuilding, copies both images and attestations into GHCR, then verifies the final index digest. There are no staging tags. An interrupted copy can leave untagged blobs/manifests, never a deliberately partial release tag; the workflow does not delete registry content.
+Both native jobs must pass tag validation, scanning and tests. Each transfers its full tested OCI layout, including BuildKit provenance (two-day artifact retention). Only promotion can write packages. It combines the layouts without rebuilding, copies the images and attestations, and verifies the published index digest. There are no staging tags. Check the **remote workflow result and resulting digest** for a specific tag; neither a checkout nor local tests establish publication or current CVE status.
 
-Promotion lists tags in the existing GHCR repository and fails closed on errors. A rerun with an identical digest is safe; an existing different digest is rejected. Rerun promptly if promotion failed before publication, or rebuild both architectures if the artifacts expired. Restrict registry writers to prevent external tag races; same-tag workflow runs are serialized. `tests/ci/test-release.sh` checks the promotion guards offline. Actual hosted runner permissions, artifact handoff, CVE DB and GHCR publication are exercised only by their respective remote workflows.
+**If promotion fails:** it refuses an existing different digest or a failed registry tag listing. An identical published digest can be verified on a rerun; use a new revision for different content. Retry using the same artifacts before they expire, or rerun both architecture jobs. Restrict registry writers to prevent outside tag races; same-tag workflow runs are serialized. Interrupted copies can leave untagged blobs/manifests. The [offline release guards](../tests/ci/test-release.sh) do not exercise real GHCR permissions, artifact transfer or registry publication.

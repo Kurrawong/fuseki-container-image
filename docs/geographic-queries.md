@@ -1,26 +1,27 @@
 # Query the Queensland address sample
 
-Use the [Queensland address sample](../testdata/data-geosparql.ttl) to try location and text searches. Start the sample once, then run the queries you want in the same shell.
+If you're writing a location search, use this [four-address fixture](../testdata/data-geosparql.ttl) to check your SPARQL against known answers. Start it once, then compare a polygon filter, a stored feature boundary and a label search. Skip this extra dataset for an ordinary [server quickstart](../README.md#run-the-server); to diagnose a stale index, use the [index-specific check](spatial-refresh.md) instead.
 
-<details><summary>Start the address sample (required)</summary>
+## Start the address sample
 
-From the repository root, use Bash, Docker, OpenSSL, jq, curl and a free port 3030. Mount the [address configuration](../testdata/config-geosparql.ttl) separately from the RDF input.
+From the repository root, use Bash, Docker, OpenSSL, jq and curl. Mount the [address configuration](../testdata/config-geosparql.ttl) separately from the RDF input.
 
 ```bash
 IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
-export ADMIN_PASSWORD=$(openssl rand -hex 24)
-URL=http://127.0.0.1:3030
+ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
 BASE=$(docker volume create)
 site=(-v "$BASE:/fuseki" -v "$PWD/testdata/config-geosparql.ttl:/etc/site/addresses.ttl:ro" -e ASSEMBLER=/etc/site/addresses.ttl)
 # This assembler queries the union of named graphs; put the Turtle triples in one.
 docker run --rm --no-healthcheck "${site[@]}" -e GRAPH=https://example.org/addresses \
   -v "$PWD/testdata/data-geosparql.ttl:/rdf/addresses.ttl:ro" "$IMAGE" build &&
-  SERVER=$(docker run -d --rm -p 127.0.0.1:3030:3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
+  SERVER=$(docker run -d --rm -p 127.0.0.1::3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
 ```
 
-After success, define this helper. It authenticates each query and prints the rows as JSON:
+If the build fails, leave the server stopped and retry with a fresh volume. After success, look up the port and define this helper to print result rows as JSON:
 
 ```bash
+set -o pipefail
+URL=http://$(docker port "$SERVER" 3030/tcp)
 curl -fsS --retry 60 --retry-delay 1 --retry-all-errors --retry-max-time 90 "$URL/\$/ping" >/dev/null
 addresses() {
   curl -fsS -u "admin:$ADMIN_PASSWORD" -G "$URL/test-geosparql/sparql" \
@@ -28,13 +29,9 @@ addresses() {
 }
 ```
 
-If the build fails, leave the server stopped and retry with a fresh volume.
+## Check a user-supplied polygon
 
-</details>
-
-<details><summary>Find the two addresses inside a polygon</summary>
-
-**Within a user-supplied polygon.** `geof:sfWithin` compares geometry literals. WKT here uses longitude followed by latitude. This polygon selects two addresses:
+Use `geof:sfWithin` when you have the boundary as WKT rather than as a feature in the dataset. WKT here uses longitude followed by latitude. Expect two address IDs (Springwood and Moorooka):
 
 ```bash
 addresses 'PREFIX geo: <http://www.opengis.net/ont/geosparql#>
@@ -45,11 +42,11 @@ SELECT DISTINCT ?address WHERE {
 }'
 ```
 
-</details>
+## Optional: search by feature or by label
 
-<details><summary>Find the four addresses within Australia</summary>
+<details><summary>Find the four addresses within the sample Australia bounding box</summary>
 
-**Within a feature already in the dataset.** With query rewriting enabled in this assembler, use the relation between features. The example Australia polygon contains four sample addresses:
+**Within a feature already in the dataset.** With query rewriting enabled in this assembler, use the relation between features. The fixture uses a bounding box, not a national boundary. It contains all four sample addresses:
 
 ```bash
 addresses 'PREFIX addr: <https://linked.data.gov.au/def/addr/>

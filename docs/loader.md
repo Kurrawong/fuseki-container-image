@@ -1,11 +1,38 @@
 # Load RDF files into a database
 
-Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh, writable `/fuseki`. It sets `ASSEMBLER` for both `build` (or `load`) and the server: the same file describes the store, its indexes and the `/ds` service. Server-wide settings alone don't define a service. If your server already discovers registered services (including ones created through the admin UI), keep `ASSEMBLER` unset on that server. See [server configuration modes](runtime.md).
+If you publish RDF from files, use `build` to turn one input snapshot into a persistent database before anyone queries it. On a fresh stock base, the loader also registers a **query-only** service; no custom assembler, admin login or index flags are needed for the build. Skip it to [start a blank server](../README.md#run-the-server) or restart an existing store. **Never use this as an append or refresh command against a live database.**
 
-**Never run the offline loader on a store in use.** To replace live data, [build a separate generation](../examples/systemd/README.md).
+## Build once, then query the same volume
 
-- **Successful build:** look for exit code zero and a new `generation.json` in the dataset directory. Then test a known query against the service.
-- **Failed build:** keep partial output offline. Check the [build diagnostics](loader-logging.md), fix the cause, and retry with fresh database **and index** paths. No success receipt is written for the failed run.
+From the repository root, use Docker, OpenSSL and curl. This uses the [park sample](../examples/rdf); to load your own files, set `INPUT` to their absolute directory, readable by UID 1000. Set `IMAGE` to a [local build](local-quickstarts.md) if not using the release tag.
+
+```sh
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+INPUT=${INPUT:-"$PWD/examples/rdf"}
+BASE=$(docker volume create)
+ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
+docker run --rm --no-healthcheck -v "$BASE:/fuseki" \
+  --mount "type=bind,src=$INPUT,dst=/rdf,readonly" "$IMAGE" build &&
+  SERVER=$(docker run -d -p 127.0.0.1::3030 -v "$BASE:/fuseki" -e ADMIN_PASSWORD "$IMAGE")
+```
+
+A successful load exits zero and writes `generation.json` under `/fuseki/databases/ds`. The server discovers the generated `configuration/ds.ttl`. Once it starts, check the **data**, not just `/$/ping`. This ASK should return `"boolean": true` for the sample; substitute a fact from your own snapshot otherwise.
+
+```sh
+URL=http://$(docker port "$SERVER" 3030/tcp)
+curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -G -u "admin:$ADMIN_PASSWORD" \
+  -H 'Accept: application/sparql-results+json' "$URL/ds/query" \
+  --data-urlencode 'query=ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }'
+```
+
+Stop with `docker stop "$SERVER"`; restarting the container does not reload the files (look up its port again). If the build fails, **do not serve the output**. Read the [build diagnostics](loader-logging.md) and retry with fresh database **and index** paths, not a partially built store.
+
+## When the defaults don't fit
+
+- For a different service name, Lucene label search or a saved spatial index, follow the [Compose example](../examples/README.md). It passes the same explicit `ASSEMBLER` for build and serve so both open the same files. `DATASET` alone does not publish a service. [When the default registration applies](runtime.md).
+- To replace a snapshot while readers use the old one, build a **separate generation**. The [VM example](../examples/systemd/README.md) also schedules the build and checks a query at cutover.
+- To change where triples land, set `GRAPH` to the graph your consumer queries. Leave it unset for the default graph; quads already name their own graphs.
+- Leave the `phased` loader and automatic worker count alone for a first build. If bulk load time is a problem, compare `USE_XLOADER` or a different worker count on representative inputs and storage; the image does not establish a universally faster setting.
 
 <details><summary>Choose inputs, graphs, indexes and other loader options</summary>
 
@@ -25,12 +52,12 @@ Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh,
 | `USE_XLOADER` | Default false. Uses `tdb2.xloader` instead. Its dataset must **not exist**, even as an empty directory. Use simple absolute dataset/scratch paths (letters, digits, dots, underscores, hyphens and `/`) because the upstream shell tool does not quote all expansions. Original input filenames need no such restrictions. |
 | `SKIP_LOAD` | Default false. Requires a TDB2 `Data-*/nodes.dat`; skips input discovery and loading, runs selected maintenance steps. |
 | `SKIP_VALIDATION` | Legacy unsafe bypass **not supported**: setting true fails. |
-| `TEXT` | Auto-on for a Lucene `text:TextDataset`. Use false to disable. True requires the assembler's dataset to match `DATASET`; fields, analyzer and index directory come from the assembler. Use a **dedicated** disk index directory. |
+| `TEXT` | Build a Lucene index for `text:query` (e.g. label search), not ordinary triple patterns. Auto-on for a Lucene `text:TextDataset`; false disables the offline stage. True requires the assembler's store to match `DATASET`; fields and analyzer come from the assembler. Use a **dedicated** disk index directory. |
 | `SPATIAL` | Auto-on when the GeoSPARQL dataset specifies `geosparql:spatialIndexFile`. A wrapper without a file does not request a persistent index. Use true/false to override. |
 | `SPATIAL_INDEX_FILE` | Overrides assembler spatial index filename, otherwise defaults to `$DATASET/spatial.index` when spatial indexing is enabled. Run the server with the corresponding settings. Inside a store choose a `.index` file outside `Data-*`. Overriding the assembler's dataset requires an explicit separate spatial index path if spatial indexing is enabled. |
 | `SRS_URI` | Overrides `geosparql:srsUri`; otherwise lets the spatial tool choose. |
-| `STATS` | Default false. Computes union-graph optimizer statistics via `tdb2.tdbstats` and atomically installs `stats.opt` in the active TDB2 `Data-*` directory. |
-| `COMPRESS` | Default false. Writes a separate gzip-compressed N-Quads export to `$DATASET/export.nq.gz`. Never compresses live TDB or Lucene files. |
+| `STATS` | Off by default. Set true if you want union-graph statistics for query planning. Runs `tdb2.tdbstats` and installs `stats.opt` in the active `Data-*` directory. Optional; a query service does not require this stage. |
+| `COMPRESS` | Off by default. Set true if you also need a portable RDF copy: `$DATASET/export.nq.gz` contains N-Quads. Leave off if you're just serving TDB2. It doesn't shrink the database or back up indexes, configuration or credentials. |
 
 </details>
 
@@ -40,23 +67,23 @@ Follow the [Compose example](../examples/README.md) to load `/rdf` into a fresh,
 
 ARQ reads RDF properties, not text patterns. Use one typed `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a disk `tdb2:location`. A Fuseki service can point at it through `text:dataset` and `geosparql:dataset` wrappers. Multiple stores, text/geo configurations of the same kind, ambiguous paths and broken/cyclic wrapper chains are rejected, even with a dataset override. Use local, self-contained trusted assemblers. Relative filename **literals** use the process working directory (the assembler's directory, see `ASSEMBLER`); relative **IRIs** resolve per RDF base rules. Use absolute paths if moving the assembler. Give `text:entityMap` a named IRI, not an anonymous node, for Jena's textindexer.
 
-Each worker decompresses and scans the **whole decoded byte stream** for NUL, then runs RIOT in strict, checked streaming mode. Relative input IRIs use the original input file URI. Only private, normalized snapshots are loaded. Original paths (including spaces, quotes or newlines) are never evaluated by a shell. A decoding, syntax or preflight error leaves the target untouched. An ordinary load requires an absent or empty dataset; no implicit overwrite, recursive chmod/chown, or append.
+Each worker decompresses and scans the **whole decoded byte stream** for NUL, then runs RIOT in strict, checked streaming mode. Relative input IRIs use the original input file URI. Only private, normalized snapshots are loaded. Original paths (including spaces, quotes or newlines) are never evaluated by a shell. A decoding, syntax or preflight error occurs before any triples are loaded; the entrypoint may already have marked a fresh base for server configuration. An ordinary load requires an absent or empty dataset; no implicit overwrite, recursive chmod/chown, or append.
 
 </details>
 
 <details><summary>Rebuild indexes or statistics on a stopped store</summary>
 
-For a stopped store in `base/`, use the same image, mounts and dataset configuration as its server. This example assumes `base/config.ttl` describes the dataset and indexes (not just server settings):
+Use maintenance only when you need derived files **without reloading RDF**. Stop the server and take a coherent backup first. For example, to generate just optimizer statistics on the **stopped** stock volume from the walkthrough, reuse its image and base. An explicitly configured service needs its original assembler and mounts too.
 
 ```sh
-docker run --rm --no-healthcheck -v "$PWD/base:/fuseki" -e ASSEMBLER=config.ttl \
-  -e SKIP_LOAD=true -e STATS=true ghcr.io/kurrawong/fuseki:6.3.0-0 build
+docker run --rm --no-healthcheck -v "${BASE:?}:/fuseki" \
+  -e SKIP_LOAD=true -e STATS=true -e TEXT=false -e SPATIAL=false "${IMAGE:?}" build
 ```
 
-This runs configured maintenance without appending data. Keep the image entrypoint for [store locking and JVM defaults](runtime.md).
+Expect a new `stats.opt` and `maintenance-UUID.json`, not a new generation. `SKIP_LOAD` skips input processing, **not** configured index stages; disable the ones you don't want. For an intentional index rebuild, keep the image entrypoint for [store locking and JVM defaults](runtime.md):
 
 - **Text index in its own directory:** the loader moves its previously marked index to `INDEX.before-UUID` and retains it. If rebuilding fails, keep the server stopped, move the incomplete replacement aside, then restore that backup. For an unmanaged index, move the old index aside yourself **before** rebuilding.
-- **Text index sharing the database directory:** point `text:directory` at a new, dedicated directory in the build and server config. **Never rename or clear the TDB2 directory** to refresh Lucene.
+- **`text_index_colocated`:** the [loader](../docker/loader/build.py) refuses a Lucene directory equal to the database directory or one of its parents before loading. The [legacy full-text template](../templates/full-text-search.ttl) uses `/fuseki/databases/myds` for both. In a copy of the assembler, give Lucene its own directory (e.g. `/fuseki/lucene-myds`) and use that file for both build and serve. **Never rename or clear the TDB2 directory** to refresh Lucene.
 - **Spatial index:** maintenance builds the replacement in a temporary sibling directory; replacing an existing file requires a `.index` filename. For spatial-only maintenance, including cold-copy recovery, follow [Refresh the spatial index](spatial-refresh.md).
 
 The image does not remove backups, switch your mounts back, or restart the service on failure.
@@ -65,7 +92,7 @@ The image does not remove backups, switch your mounts back, or restart the servi
 
 <details><summary>What the run receipt records and what to back up</summary>
 
-`$DATASET/generation.json` is the completion marker. It records the run UUID, UTC completion time, effective dataset, assembler path and SHA-256, graph, loader mode/threads, index settings and version information. Fresh builds use `receipt_version: 2`: `input_count`, `total_decoded_bytes`, `input_preview` and `input_manifest: "generation-inputs.jsonl"` replace the old inline `inputs` array.
+If you need to identify a release or audit its inputs, start with `$DATASET/generation.json`, the completion marker. It records the run UUID, UTC completion time, effective dataset, assembler path and SHA-256, graph, loader mode/threads, index settings and version information. Fresh builds use `receipt_version: 2`: `input_count`, `total_decoded_bytes`, `input_preview` and `input_manifest: "generation-inputs.jsonl"` replace the old inline `inputs` array.
 
 For full provenance, read `$DATASET/generation-inputs.jsonl` one JSON object per line. Rows are in discovery order (sorted source paths): `input_id` starts at 1, `source` is the original path, `syntax` is its RDF format, and `decoded_bytes` and `sha256_decoded` describe the source after optional gzip decompression, **before** RIOT normalization or graph rewriting. The preview is the first rows, stopping before either 32 rows or 64 KiB would be exceeded (sum of compact, ASCII-escaped JSON row sizes, excluding newlines). Do not treat the preview as the full list unless its length matches `input_count`.
 

@@ -1,24 +1,16 @@
 # Dataset provenance and status (optional Admin UI extension)
 
-1. **Turn on:** Set `FUSEKI_DATASET_INFO=true` on the serving container and recreate it with the same base and assembler. No offline loader run is needed.
-2. **Open:** On the stock Admin UI’s datasets page, choose **provenance** beside **info** in a dataset’s actions. The button appears only for a dataset with a validated generation or maintenance record. For the full service list, visit `http://localhost:3030/$/dataset-info`. Select a service to see its live status alongside any recorded inputs, indexes and maintenance. Missing provenance is shown as unknown, not inferred.
-3. **Turn off:** Remove the variable (the default), or set it to `false`, and recreate the container. The route and stock link disappear; the volume and receipts are unchanged.
+If you're the Fuseki administrator and need to answer “which files built the dataset I'm serving?”, this view puts the running service next to its loader receipts. Leave it off for ordinary SPARQL clients: it is **read-only, admin-only and disabled by default**. It can report what was recorded, not whether later writes changed the data.
 
-**Admin access only:** The page and JSON require an authenticated Shiro user with the `admin` role. Keep them behind your admin policy and use TLS outside localhost. This view is read-only; it does not change permissions on your SPARQL endpoints.
+1. **Enable it on the server only.** Set `FUSEKI_DATASET_INFO=true` and recreate the serving container with its existing base, assembler and credentials. Do **not** rerun the loader. For the [worked Compose example](../examples/README.md), run `FUSEKI_DATASET_INFO=true docker compose up -d --wait server` in the original `examples/` shell.
+2. **Sign in and check a dataset.** On the stock datasets page, choose **provenance** beside **info**. That action appears only for a service with a validated generation or maintenance record. Without a button, open `http://localhost:3030/$/dataset-info` directly (adjust host/port for your service). It lists live services even without receipts. Open one to see its recorded inputs and maintenance, or the reason provenance isn't available.
+
+Both HTML and JSON require an authenticated Shiro user with the `admin` role. Keep the route behind your admin policy and use TLS outside localhost; enabling it doesn't grant additional SPARQL permissions. **To turn it off**, remove the variable or set it to `false` and recreate the server. The route and stock action disappear; receipts stay on disk.
 
 <details>
 <summary>Docker, Compose and custom webapps</summary>
 
-For example, after the [offline build](loader.md), use the same image, base and assembler:
-
-```sh
-IMAGE=ghcr.io/kurrawong/fuseki:6.3.0-0
-docker run --rm --name my-fuseki -p 127.0.0.1:3030:3030 \
-  -v my-base:/fuseki -v "$PWD/examples/config.ttl:/site.ttl:ro" \
-  -e ASSEMBLER=/site.ttl -e ADMIN_PASSWORD -e FUSEKI_DATASET_INFO=true "$IMAGE"
-```
-
-Here `ADMIN_PASSWORD` must already be set and exported. Keep your existing [configuration mode](runtime.md); enabling this view does not change service discovery. No inputs mount, loader rerun, daemon, proxy, external assets or server internet access are needed. In Compose add `FUSEKI_DATASET_INFO: "true"` to the server service's `environment` and `docker compose up -d` that service. To turn it off, remove the variable or set it to `"false"`, then recreate. Restarting an unchanged Docker container won't change its environment. Only lowercase `true` and `false` are accepted; unset/empty means off. The switch has no effect on offline commands.
+For plain Docker, add `-e FUSEKI_DATASET_INFO=true` **before the image name** when recreating the server. Stop the old container first. Preserve the image, volume, port, policy, credentials and [configuration mode](runtime.md); inventing a new volume or setting `ASSEMBLER` on a discovery-mode server can show you a different dataset. No input mount or extra service is needed. In your own Compose file, add `FUSEKI_DATASET_INFO: "true"` to the server's `environment` and run `docker compose up -d` for that service. A plain restart does not change a container's environment. Only lowercase `true` and `false` are accepted; unset/empty means off. The switch has no effect on offline commands.
 
 If Fuseki serves under a context prefix, append `/$/dataset-info` to that prefix. A downstream `--ui` or persistent `webapp/` keeps its own entry document: use the direct URL or add a relative `./$/dataset-info` link in that application's deployment. Nothing is installed into the base/webapp on startup. Turning the module off removes its servlet and stock UI link even when reusing the volume; existing loader receipts are neither removed nor published.
 
@@ -47,11 +39,11 @@ Only GET is implemented. The detail selector is a registry key, not a filename. 
 
 | Source | Reported information |
 | --- | --- |
-| Running Fuseki | Fuseki version, uptime in seconds, number and names of registered service paths, whether each accepts requests and its instantaneous active request count. Details include registered endpoint names/operations, not a guarantee that a particular user can invoke them. No RDF scan or transaction is opened. |
+| Running Fuseki | The JSON list includes Fuseki version, uptime in seconds, registered service count, names, whether each accepts requests and its instantaneous active request count. The HTML list shows names and acceptance status. Details include registered endpoint names/operations, not a guarantee that a particular user can invoke them. No RDF scan or transaction is opened. |
 | Recognized live backing store | Disk TDB2 location **from the service's actual dataset object**, not `databases/<service-name>`. Jena's text wrapper is recognized; the 6.3.0 GeoSPARQL assembler returns its base dataset. Only stores strictly inside `FUSEKI_BASE` are inspected. A nondefault subdirectory works. Memory, out-of-base stores and unrecognized/composite wrappers remain live services without inferred provenance. A directory containing a receipt is not by itself a registered service. |
 | Explicit serving config | For services originating from the startup `--config` (including `ASSEMBLER`), the config filename and SHA-256 of the **current file on disk**, if readable. This is not a dump or hash of the in-memory assembler. Directory-discovered, dynamically replaced or otherwise unattributed services do not borrow that config. No scanning/guessing by service or assembler basename. |
 | `generation.json` in that store | Recorded run UUID, UTC completion time, build assembler filename/hash, loader mode, threads, Jena RIOT and Python versions, loader source hashes, input count, source filenames, RDF syntax, decoded sizes and SHA-256. `triples_graph` applies to triples files only (null = default graph); quads preserve their graphs. A build-vs-current config hash comparison is made **only** for the same attributable file path. |
-| Recorded settings | Text directory, text-enabled flag and backup name; GeoSPARQL configuration, configured vs effective spatial index and SRS override/selection, optimizer statistics and compressed export flags. A null effective SRS override isn't a measurement of the actual CRS. Analyzer mappings, all underlying index files and tool-internal settings are not in the receipt. |
+| Recorded settings | Text directory, whether text indexing ran, backup name, statistics and compressed export flags. Versioned receipts report the effective spatial index filename and SRS argument, **not** an inferred GeoSPARQL wrapper or measured CRS. A null SRS when an index was built means the tool chose it. Only older unversioned receipts can also carry the original spatial configuration hints. Analyzer mappings, all underlying index files and tool-internal settings are not in the receipt. |
 | `maintenance-UUID.json` in that store | Separate completion records with their own timestamps, run IDs, `skip_load` and maintenance settings. Their IDs must agree with the filenames. They never replace the original generation. Directory order is **not chronological** and the bounded sample is not necessarily the latest run. |
 
 </details>
@@ -72,7 +64,7 @@ The list samples at most 128 registry entries. Details sample at most 32 endpoin
 <details>
 <summary>Packaging, version compatibility and verification</summary>
 
-All extension sources live in `docker/dataset-info/`. The optional jar is compiled against **the packaged Fuseki binary**, not an independently resolved Jena stack. With the switch off it isn't on the classpath. With it on, `FusekiAutoModule` registers the servlet and only for the stock jar webapp supplies the release's original entry HTML plus one link outside the Vue mount. No compiled JavaScript or router bundle is patched. On upgrade, review [the exact 6.3.0 implementation](https://github.com/apache/jena/tree/jena-6.3.0/jena-fuseki2/jena-fuseki-main/src/main/java/org/apache/jena/fuseki): module build order, `FMod_UI` static base selection, `FMod_Shiro` filter order and dataset wrapper/location types are compatibility points. `package.sh` checks the upstream entry marker and the integration test compares the actual served document/assets.
+All extension sources live in `docker/dataset-info/`. The optional jar is compiled against **the packaged Fuseki binary**, not an independently resolved Jena stack. With the switch off it isn't on the classpath. With it on, `FusekiAutoModule` registers the servlet and only for the stock jar webapp supplies the release's original entry HTML plus a template and script that add a provenance action to qualifying dataset rows. No compiled JavaScript or router bundle is patched. On upgrade, review [the exact 6.3.0 implementation](https://github.com/apache/jena/tree/jena-6.3.0/jena-fuseki2/jena-fuseki-main/src/main/java/org/apache/jena/fuseki): module build order, `FMod_UI` static base selection, `FMod_Shiro` filter order and dataset wrapper/location types are compatibility points. `package.sh` checks the upstream entry marker and the integration test compares the actual served document/assets.
 
 Run the focused checks from the repository root (Docker, host Python 3):
 

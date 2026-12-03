@@ -1,6 +1,8 @@
 # Catalogue: publish a snapshot, not a write API
 
-[Start with `SITE=catalogue`](../README.md). The offline build loads [the park records](../../rdf/) into `/fuseki/databases/catalogue`. The [assembler](site.ttl) publishes **only** SPARQL query. The [Shiro policy](shiro.ini) admits anonymous requests to `/catalogue/query` and `/$/ping`, not to the dataset root, GSP, upload, UI or admin APIs.
+Choose this if you publish RDF snapshots that **anyone may read**, but nobody should update through the public service. Expect an anonymous query to find the published park and a write to be refused. If data is private or contributors need to edit it online, choose [team or editorial](../README.md) instead.
+
+[Start with `SITE=catalogue`](../README.md). Only this policy example runs the offline build: it loads [the park records](../../rdf/) into `/fuseki/databases/catalogue`. The [assembler](site.ttl) defines only SPARQL query. The [Shiro policy](shiro.ini) admits anonymous requests to `/catalogue/query` and `/$/ping`, not to the dataset root, GSP, upload, UI or admin APIs.
 
 Ask about the named graph in the input. No credentials needed:
 

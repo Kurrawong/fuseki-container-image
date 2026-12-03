@@ -1,16 +1,23 @@
 # Recording a build
 
-`build` and `load` write **JSON Lines to stdout** and **diagnostics to stderr**. Run attached, without `-t`. Capture on the host so the files survive `--rm`. For example, with `IMAGE` set and `base/config.ttl` and `input/` prepared:
+If you operate a batch job, capture the loader's events so you can tell **which stage failed and whether this run finished**, even after Docker removes the container. For a one-off [local load](loader.md), watch the attached output and check the exit code; no logging setup or collector is required. These are loader events, not HTTP server logs.
+
+## Capture one run
+
+`build` and `load` send JSON Lines to stdout and diagnostics to stderr. Run attached **without `-t`** to keep them separate. In the [stock load workflow](loader.md), use this **instead of** the normal build command: `BASE` must be the fresh volume, `INPUT` the absolute input directory and `IMAGE` the chosen image. For a site-defined store, include its usual assembler mount and `ASSEMBLER` too. The subshell returns the loader's status without closing an interactive shell:
 
 ```sh
-umask 077
-logs=$(mktemp -d ./build-log.XXXXXXXX) || exit 1
-rc=0
-docker run --rm -v "$PWD/base:/fuseki" -v "$PWD/input:/rdf:ro" \
-  -e ASSEMBLER=config.ttl "$IMAGE" build >"$logs/events.jsonl" 2>"$logs/diagnostics.log" || rc=$?
-printf '%s\n' "$rc" >"$logs/exit-code" || exit 1
-printf 'Build status %s; logs: %s\n' "$rc" "$logs" >&2
-exit "$rc"
+(
+  umask 077
+  logs=$(mktemp -d ./build-log.XXXXXXXX) || exit 1
+  rc=0
+  docker run --rm --no-healthcheck -v "${BASE:?}:/fuseki" \
+    --mount "type=bind,src=${INPUT:?},dst=/rdf,readonly" "${IMAGE:?}" build \
+    >"$logs/events.jsonl" 2>"$logs/diagnostics.log" || rc=$?
+  printf '%s\n' "$rc" >"$logs/exit-code" || exit 1
+  printf 'Build status %s; logs: %s\n' "$rc" "$logs" >&2
+  exit "$rc"
+)
 ```
 
 **Success:** exit 0 and a final `run_finished` with `outcome:"success"`. Its `run_id` matches the generation or maintenance receipt. **Failure:** inspect the final `stage` and `reason`; do not promote the build. If the terminal event is missing, check the job supervisor—never infer success from an older receipt. Use `tail -F path/to/events.jsonl` for live progress.
@@ -23,7 +30,7 @@ Each UTF-8 line is one object. Version 1 fields common to all events: `v` (integ
 |---|---|
 | `run_started` | First event, before options, assembler resolution or the nonblocking store lock. |
 | `stage_started`, `stage_finished` | Begin/end of a stage. Finish includes elapsed time and available aggregate counters. |
-| `plan` | Effective `maintenance`, `loader`, `workers`, `spatial`, `text`, `stats`, `export`, `graph_targeted`;  not a promise of completion. |
+| `plan` | Selected `maintenance`, `loader`, `workers`, `spatial`, `text`, `stats`, `export`, `graph_targeted`. Not proof a stage ran: maintenance still reports a loader selection here but skips loading. |
 | `stage_progress` | Heartbeat for the current stage, elapsed time and available counters. Not necessarily measurable forward progress. |
 | `stage_skipped` | `reason:"skip_load"` for discovery/preflight/load during maintenance; `"disabled"` for unselected optional steps (whether default or explicit). No synthetic skips after a failure. |
 | `index_backup_created`, `receipt_written` | Managed text backup made; receipt atomically installed (`kind:"generation"` or `"maintenance"`). No paths. |
@@ -43,11 +50,11 @@ Use the **stage and reason together**. Common configuration rejections now have 
 
 * Options: `invalid_boolean` (includes the safe `option` name, never its value), `invalid_graph`, `invalid_loader_mode`, `validation_required`, `invalid_diagnostics_mode`, `invalid_progress_interval`, `unexpected_arguments`.
 * Assembler: `assembler_unreadable`, `assembler_query_failed`, `assembler_ambiguous`, `assembler_incomplete`, `assembler_unsupported`, `assembler_cycle`, `assembler_path_invalid`, `assembler_srs_invalid`, `assembler_changed`.
-* Store/lock: `base_busy`, `base_unavailable`, `store_missing`, `store_not_empty`, `xloader_store_exists`, `unsafe_xloader_path`.
+* Store/lock: `base_busy`, `base_unavailable`, `store_missing`, `store_not_empty`, `xloader_store_exists`, `unsafe_xloader_path`. `default_service_conflict` means the loader cannot safely register the stock query service; preserve the existing configuration and use an explicit assembler.
 * Indexes: `text_not_configured`, `text_dataset_mismatch`, `text_index_colocated`, `unsafe_text_index_path`, `text_index_unmanaged`, `text_index_exists`, `text_backup_exists`, `missing_text_segments`, `spatial_dataset_mismatch`, `unsafe_spatial_index_path`, `spatial_index_exists`.
 * Inputs/output: `discovery_failed`, `no_supported_inputs`, `nul_byte`, `input_unreadable`, `riot_failed`, `unexpected_riot_output`, `validation_failed`, `receipt_failed`. `riot_failed` means the tool exited unsuccessfully, not necessarily that RDF was malformed. `unexpected_riot_output` means its successful NT serialization was not safe to rewrite. Parallel failures report one cause, not an exhaustive inventory.
 
-**Receipt compatibility:** `receipt_version` is independent of the stdout event version. Fresh `generation.json` uses version 2: `input_count`, `total_decoded_bytes`, `input_preview` and fixed `input_manifest: "generation-inputs.jsonl"` replace inline `inputs`. The preview stops before exceeding 32 rows or 64 KiB of compact ASCII-escaped JSON row bytes (no newlines). The full manifest has one record per sorted input, with its decoded size and SHA-256. It is installed before the completion marker; a manifest left by an interrupted build is not a success signal. Handled marker or registration failures roll back newly installed provenance. Maintenance stays at version 1 and never replaces either generation file. Dataset-info also accepts earlier v1 generations with inline `inputs`. `spatial_index` and `srs_uri` are effective build arguments (null when not built; null SRS lets the tool choose). There is no inferred wrapper flag. `configured_text_directory` records the assembler path; `text_enabled` records whether text indexing ran. Maintenance has `skip_load:true`, `inputs:[]`, `loader:null`, and `graph:null`. The dataset-info reader still understands unversioned receipts, including maintenance receipts with a loader name and historical assembler hints `geo`, `index`, `srs`, `text`. It does not rewrite them or conflate those hints with effective settings.
+**After success:** correlate `run_id` with the receipt in the database. Event `v` and `receipt_version` are independent. Fresh builds write a v2 generation and full input manifest; maintenance writes a separate v1 record. For field meanings, older formats and the limits of that evidence, see [loader receipts](loader.md) and the [admin view](dataset-info.md). A manifest alone is not a completion marker.
 
 </details>
 

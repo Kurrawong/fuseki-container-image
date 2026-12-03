@@ -1,56 +1,40 @@
 # Build and run 6.3.0-0 locally
 
-From the repository root, build your checkout and select it for the [Compose example](../examples/README.md). A successful build creates a local tag; nothing is published.
+Build the **image** if you're testing a change in this checkout or can't use the release tag. This gives you a local Docker tag; it does not publish anything, start Fuseki or load any RDF. If you already have the image you want to deploy, skip the build and [start the server](../README.md#run-the-server) or [load your data](loader.md).
 
-## Shared setup
+## Build the image
 
-```bash
+From the repository root:
+
+```sh
 export IMAGE=fuseki-local:6.3.0-0
 docker build -t "$IMAGE" docker/
 ```
 
-For Compose, change to `examples/` and follow its instructions in the same shell. To run the park sample without Compose, **stay at the repository root** and follow both steps below.
+To try the result, follow the [Compose example](../examples/README.md) in the same shell; it uses the exported `IMAGE`. That is enough for a local catalogue. Use the alternative below **instead of Compose**, not after it.
 
-<details><summary>1. Set up the Docker-only example</summary>
+## Without Compose: build the park catalogue, then serve it
 
-Use Bash, curl, jq, OpenSSL and a free port 3030. Keep this shell open:
-
-```bash
-export ADMIN_PASSWORD=$(openssl rand -hex 24)
-URL=http://127.0.0.1:3030
-wait_for_server() {
-  curl -fsS --retry 60 --retry-delay 1 --retry-connrefused --retry-all-errors \
-    --retry-max-time 90 "$URL/\$/ping" >/dev/null
-}
-```
-
-</details>
-
-<details><summary>2. Load and query the park catalogue without Compose</summary>
-
-## Build the park catalogue, then serve it
-
-Mount the same fresh volume and [configuration](../examples/config.ttl) in both steps. Supply the [sample input files](../examples/rdf) only to the build. Continue only if the build and server start succeed.
+If you use plain Docker and want the same indexed sample, stay at the repository root. Use Bash, curl, jq and OpenSSL. The [assembler](../examples/config.ttl) tells the loader **and** the server where the store and indexes live. Only the loader needs the [RDF inputs](../examples/rdf). Use a new volume and let Docker assign a free loopback port.
 
 ```bash
+ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
 BASE=$(docker volume create)
 site=(-v "$BASE:/fuseki" -v "$PWD/examples/config.ttl:/etc/site/config.ttl:ro" -e ASSEMBLER=/etc/site/config.ttl)
 docker run --rm --no-healthcheck "${site[@]}" -v "$PWD/examples/rdf:/rdf:ro" "$IMAGE" build &&
-  SERVER=$(docker run -d --rm -p 127.0.0.1:3030:3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
+  SERVER=$(docker run -d --rm -p 127.0.0.1::3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
 ```
 
-The catalogue records that the park is open. This authenticated query should print `true`:
+If the build fails, don't start Fuseki on its output. [Inspect the failure](loader-logging.md) and retry with fresh storage. After success, verify the catalogue's named graph. This should print `true`:
 
 ```bash
-wait_for_server && curl -fsS -G -u "admin:$ADMIN_PASSWORD" "$URL/ds/query" \
-  -H 'Accept: application/sparql-results+json' \
-  --data-urlencode 'query=ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }' \
+set -o pipefail
+URL=http://$(docker port "$SERVER" 3030/tcp)
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors --retry-max-time 90 "$URL/\$/ping" >/dev/null &&
+  curl -fsS -G -u "admin:$ADMIN_PASSWORD" "$URL/ds/query" \
+    -H 'Accept: application/sparql-results+json' \
+    --data-urlencode 'query=ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }' \
   | jq -e '.boolean == true'
-docker stop "$SERVER"
-# Optional: delete only this disposable catalogue and its indexes.
-docker volume rm "$BASE"
 ```
 
-If the build fails, don't serve the output. Inspect the error and repeat with a new volume.
-
-</details>
+Stop the sample with `docker stop "$SERVER"`. The container is removed; the database remains in `$BASE`. **Only to discard this sample**, run `docker volume rm "$BASE"` after stopping it. To test image behavior beyond this one query, use the [maintainer verification suite](ci.md).

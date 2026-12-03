@@ -1,12 +1,10 @@
 # Spatial refresh reference: Jena 6.3.0 evidence and deployment procedures
 
-For the short procedure, start with [Refresh the spatial index](spatial-refresh.md).
-
-**A committed RDF write is not an index refresh. A restart is neither always necessary nor always sufficient.** For a trusted, write-enabled deployment with an explicit spatial-indexer endpoint, rebuild online. For a query-only deployment, keep it query-only: build a new indexed generation from its authoritative snapshot, or run spatial-only maintenance on an isolated copy. No additional image mode is needed.
+For operators planning a refresh window or deciding how to recover a stale index, this reference separates what the **6.3.0 fixture measures** from what your deployment must supply. For the usual known-answer check and choice of online **or** offline refresh, use the [short procedure](spatial-refresh.md). You don't need a proxy, another image or a new write endpoint just to refresh an index.
 
 ## What was measured
 
-Run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/spatial/test-refresh.sh` against the prebuilt image (local Docker, Bash, curl, jq, openssl). It uses only new volumes, generated credentials and `127.0.0.1::3030` (Docker allocates the host port). The fixture extends the worked assembler: TDB2 inside Lucene inside GeoSPARQL, CRS84, an existing feature `park`. It uses the **default graph** for this comparison. After authenticated `INSERT DATA` of another feature with a point inside the same box:
+To reproduce these results, run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/spatial/test-refresh.sh` from the repository root with a prebuilt 6.3.0 image (local Docker, Bash, curl, jq, OpenSSL). The [regression fixture](../tests/spatial/test-refresh.sh) checks sets of feature IDs, not timing or throughput. It uses only new volumes, generated credentials and `127.0.0.1::3030` (Docker allocates the host port). The fixture extends the worked assembler: TDB2 inside Lucene inside GeoSPARQL, CRS84, an existing feature `park`. It uses the **default graph** for this comparison. After authenticated `INSERT DATA` of another feature with a point inside the same box:
 
 | State | RDF geometry path (features) | Unbound `spatial:withinBox` (features) |
 |---|---|---|
@@ -34,6 +32,8 @@ The RDF control selects `?s geo:hasGeometry/geo:asWKT ?w`. The index probe is `S
 
 ## One server, online (simplest for an already authorized deployment)
 
+Use this route if an operator can authorize index tasks on the existing service and readers need to stay on it. A successful full rebuild changes the live index (and saves it if a file is configured), without a server restart. Skip this route if the service must stay query-only.
+
 1. Back up a coherent release and rehearse restoration. Finish any configuration deployment first. On **your existing service resource**, configure a named endpoint. For example, appended to `examples/config.ttl` with its prefixes and base IRI:
 
    ```turtle
@@ -59,11 +59,16 @@ The RDF control selects `?s geo:hasGeometry/geo:asWKT ?w`. The index probe is `S
 
 ## Offline maintenance without reloading triples
 
-Use this if the admin operation is unavailable, the service must stay query-only, or failure isolation matters. For a simple maintenance window, stop all clients/writers and the serving process, disable competing restarts/timers, and perform the work on a **new cold copy**. Budget time for copy + rebuild + warmup + validation; set a site deadline and retain the original for restart, rather than deleting its index. The regression script exercises the following commands and the failure path. This example assumes a named Docker volume containing **all** TDB2, Lucene, spatial files and receipts under `/fuseki`, with a separate immutable assembler; capture the exact Shiro policy, credentials, image digest, SRS, mounts and service options as well.
+Use this if the admin operation is unavailable, the service must stay query-only, or failure isolation matters. The goal is a **separate, queryable copy** with a rebuilt spatial index and unchanged generation receipt. Stop all clients/writers and the serving process, disable competing restarts/timers, and retain the original for recovery. Budget time for copying, rebuilding, warming up and validation; there is no fixed downtime bound.
+
+Before copying, verify that **all** TDB2, Lucene, spatial files and receipts are in one named volume under `/fuseki`. `CONFIG` must be the matching, self-contained assembler: its writable paths must resolve into the candidate, not a symlink or shared mount. Capture the Shiro policy, credentials, image digest, SRS, mounts and service options too. **If files span volumes, this one-volume command is insufficient**; take a coherent snapshot of all components instead. Never copy open TDB2 files, even from a read-only mount.
 
 ```bash
-# Bash, set -e; BLUE is the verified volume name from the stopped server's mounts,
-# not a guessed path. No process may still have this store open, including other hosts.
+# Bash; stop on error. BLUE is the verified volume from the stopped server's mounts.
+# No process may still have this store open, including on other hosts.
+set -eu
+: "${BLUE:?}" "${IMAGE:?}" "${CONFIG:?}"
+[[ $CONFIG == /* && -f $CONFIG ]] || { echo 'Expected absolute assembler filename' >&2; exit 1; }
 docker volume inspect "$BLUE" >/dev/null
 GREEN=$(docker volume create)     # new/private; never reuse a previous candidate
 # Read-only source; isolated one-shot root copy preserves owners/modes, including root-owned config.
@@ -75,13 +80,17 @@ docker run --rm --no-healthcheck "${mounts[@]}" -e SKIP_LOAD=true -e SPATIAL=tru
   -e TEXT=false -e STATS=false -e COMPRESS=false "$IMAGE" build
 ```
 
-`CONFIG` is an absolute existing file. Check the assembler resolves to the **candidate's** dataset and `.index` file, not a shared absolute host mount or symlink. Independent container paths may have identical *names*. If there are external indexes, keystores, volumes or assembler includes, the simple one-volume copy is insufficient. Copy those coherently too. Never `cp`/`rsync` an open TDB2 directory, even if the new mount is read-only. A tested transaction-consistent logical dataset backup/export restored into an independent TDB2 is another option: include default/named graphs and deletes at the chosen watermark, rebuild derived indexes and preserve provenance separately. A logical export alone is not a byte-for-byte deployment backup.
+If you restore from a tested, transaction-consistent RDF export instead, include default and named graphs at the chosen data version, rebuild derived indexes and preserve provenance separately. An export alone is not a byte-for-byte deployment backup.
 
 `build` runs the existing `spatial-index` tool into a temporary sibling before replacement. `SKIP_LOAD` avoids input discovery; `TEXT=false` avoids accidental Lucene maintenance. Inspect the **new** `$DATASET/maintenance-UUID.json` (`skip_load`, resolved spatial path, SRS, assembler digest, text/stats/export flags); compare `generation.json` with the source hash, do not rewrite it as fresh load provenance. A receipt is not proof of data freshness. Direct `spatial-index --dataset … --index … [--srs …]` is a lower-level offline tool; use a fresh output, and do not expect a loader receipt. Never run either tool against a live store through a different base to bypass its lock.
 
-On any copy/build/receipt failure **do not promote**. For a standalone deployment whose original container was stopped but not removed, `docker start "$ORIGINAL_CONTAINER"` reuses its recorded mounts, environment and port. With `--rm`, rerun the original service definition against **BLUE**, not the failed copy. For a managed service, use the same supervisor that stopped it. Confirm the original secured query endpoint answers and the release/watermark matches before reopening the route; do not rotate its password during recovery. In the test an unsafe index path is rejected, the untouched original is restarted with its original mounts/credentials, and its RDF and prior (stale) box result are verified. If you need correct spatial service rather than the prior degraded service, keep those queries fenced. For success, start the candidate with the same server config/policy against green only, authenticate and verify the known answers before reopening access. If validation fails, stop/fence green and restart or reselect the original with its matching config and image. Do not overwrite old files or mark a failed candidate complete. The test uses Docker-assigned loopback ports to validate both services separately.
+- **Success:** Start the candidate against green only, with the same config and policy. Authenticate and verify both RDF and index answers privately before switching traffic.
+- **Copy, build, receipt or query failure:** Do **not** promote. Stop or isolate green. A retained standalone container can be restarted with `docker start "$ORIGINAL_CONTAINER"`. This reuses its mounts and environment; look up a Docker-assigned port again with `docker port "$ORIGINAL_CONTAINER" 3030/tcp`. With `--rm`, rerun the original service definition against **blue**, not the failed copy. For a managed service, use the supervisor that stopped it.
+- **After recovery:** Check the previous release's credentials, data version and known answers before reopening the route. The fixture confirms that restoring the original also restores its **stale** box result. Keep spatial queries fenced if they must be correct; restarting blue is not a repair.
 
 ## Short read interruption: stage blue/green behind a proxy
+
+Only stage two running servers if the read interruption of a stop/start is unacceptable and you can operate two independent stores and a proxy. The goal is a **verified backend at a known data version**, not a guarantee of zero downtime or zero lost writes. The image does not supply routing, write capture or replay; if you can't account for updates, schedule a write freeze instead.
 
 1. Record the input snapshot ID or committed source watermark **W**. For immutable RDF, build green from the completed read-only snapshot while blue serves. For a cold copy, the stop/copy is **real downtime** unless a separate reader remains; blue can resume reads once the copy is complete. An application-consistent online backup/export can avoid that stop if its snapshot semantics and restore have been verified. The [systemd reload recipe](../examples/systemd/README.md) already stages immutable inputs while blue serves, but stops blue before starting the candidate on the same port; it is **not** a warm proxy cutover.
 2. Green needs its own base, TDB2, spatial and Lucene indexes, staging/receipts, container identity and private address. Reserve peak disk for both releases, staging and backup; cap loader threads/heap and monitor disk, IO and blue latency. Pin identical image/config/SRS and enforce equivalent Shiro/proxy policy. Keep the private green endpoints unreachable by clients/writers. Build offline **within green** while blue serves; only open green's store in its server after the builder exits.

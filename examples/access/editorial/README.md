@@ -1,6 +1,8 @@
 # Editorial: publish changes without handing out admin access
 
-[Start with `SITE=editorial`](../README.md). Give an analyst `reader`, a publishing job `writer`, and only the operator `admin`. A writer can **delete RDF**, but cannot manage the server. [Assembler](site.ttl) · [Shiro policy](shiro.ini).
+Use this when analysts should query a dataset but only the publishing job should change it. Expect an edit to fail for a reader, succeed for a writer, and be visible on the reader's next query. A writer can **delete RDF**, but cannot manage Fuseki. Skip this policy if everyone may edit ([team](../team/README.md)) or if there should be no HTTP writes at all ([catalogue](../catalogue/README.md)).
+
+[Start with `SITE=editorial`](../README.md); no offline seed is needed. Give the analyst `reader`, the job `writer` and only the operator `admin`. [Assembler](site.ttl) · [Shiro policy](shiro.ini).
 
 | Routes | Required permission | Granted to |
 |---|---|---|
@@ -17,7 +19,7 @@ publish() {
     "$BASE/editorial/update"
 }
 publish reader   # 403
-publish writer   # 204
+publish writer   # 2xx; the ASK below checks the effect
 as reader -f -G "$BASE/editorial/query" --data-urlencode \
   'query=ASK { GRAPH <https://example.org/draft> { <https://example.org/article> <https://example.org/status> "ready" } }' \
   -H 'Accept: application/sparql-results+json'  # boolean: true

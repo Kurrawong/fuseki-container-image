@@ -1,5 +1,7 @@
 # Which layer should I change?
 
+Use this reference when adapting a [worked policy](README.md) to your own clients or ingress. If the examples already match your needs, verify the allowed **and** denied operations rather than adding more rules. A named query endpoint, a successful login and a network boundary answer three different questions:
+
 | Change | Edit |
 |---|---|
 | Timeout, service name, TDB2 location or supported protocol | `site.ttl` |
@@ -29,7 +31,7 @@ Each `site.ttl` is a **complete explicit server configuration**. `fuseki:Server`
 
 Mount the trusted assembler read-only at `/site.ttl` and set `ASSEMBLER=/site.ttl` for both `build` and `serve`. Relative `ASSEMBLER` paths resolve from `/fuseki` and the process then runs in the assembler's directory. Absolute store paths avoid accidentally writing beside a read-only config. The named volume at `/fuseki` retains data when replacing a container. A bind-mounted base must already be writable by UID:GID **1000:1000**; use a dedicated directory, not world-write permissions. One active process per store/base, including offline jobs.
 
-For directory discovery **instead**, leave `ASSEMBLER` unset. The bundled `/fuseki/config.ttl` supplies server defaults, not a service. The entrypoint copies optional `/opt/fuseki/configuration/` into `/fuseki/configuration/` at start; the latter can hold one service assembler per file. Copying isn't pruning. Audit persistent service definitions and the admin registry; don't mix old registrations and a new public policy. See the [image runtime contract](../../docs/runtime.md).
+For directory discovery **instead**, leave `ASSEMBLER` unset. The bundled `/fuseki/config.ttl` contains settings, not a service; only a [plain start on a marked base](../../docs/runtime.md#server-wide-settings-and-the-query-timeout) applies it automatically. The entrypoint copies optional `/opt/fuseki/configuration/` into `/fuseki/configuration/` at start; the latter can hold one service assembler per file. Copying isn't pruning. Audit persistent service definitions and the admin registry; don't mix old registrations and a new public policy. See the [image runtime contract](../../docs/runtime.md).
 
 [Jena configuration](https://jena.apache.org/documentation/fuseki2/fuseki-configuration.html) · [Assembler how-to](https://jena.apache.org/documentation/assembler/assembler-howto.html) · [TDB2 with Fuseki](https://jena.apache.org/documentation/tdb2/tdb2_fuseki.html)
 
