@@ -101,8 +101,17 @@ serve "$volume"
 has_config /fuseki/config.ttl || fail "fresh named volume"
 docker exec "$name" test -f /fuseki/.apply-config-ttl || fail "fresh volume not marked"
 stop
-serve "$tmp/fresh"
+serve "$tmp/fresh" -e FUSEKI_DATASET_INFO=false
 has_config /fuseki/config.ttl || fail "fresh bind mount"
+plugin_page() { http -f "localhost:$port/index.html" > "$tmp/home.html" && grep -Fq 'href="./$/dataset-info"' "$tmp/home.html"; }
+http -f "localhost:$port/index.html" >/dev/null || fail "stock UI unavailable"
+if plugin_page; then fail "optional module active without plugin"; fi
+stop
+# Exercise lib/* discovery, not the optional JAR switch. Use a different filename
+# so this also catches a classpath that hardcodes the bundled module's name.
+docker run --rm --entrypoint cat "$image" /opt/fuseki/optional/dataset-info.jar > "$tmp/site-plugin.jar"
+serve "$tmp/fresh" -e FUSEKI_DATASET_INFO=false -v "$tmp/site-plugin.jar:/opt/fuseki/lib/site-plugin.jar:ro"
+plugin_page || fail "lib/* plugin did not add its navigation link"
 stop
 as_owner 'sed -i "s/\"30000\"/\"500\"/" fresh/config.ttl'
 serve "$tmp/fresh"

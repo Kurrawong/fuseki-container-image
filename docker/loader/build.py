@@ -285,8 +285,9 @@ def main(log, resources):
             if backup:
                 lucene.rename(backup)
                 log.emit('index_backup_created')
-            jar = Path(ENV.get('FUSEKI_HOME', '/opt/fuseki'))/'fuseki-server.jar'
-            sp.run(['java', *shlex.split(ENV.get('JVM_ARGS', '')), '--add-modules', 'jdk.incubator.vector', '-cp', jar,
+            home = Path(ENV.get('FUSEKI_HOME', '/opt/fuseki'))
+            classpath = f'{home}/fuseki-server.jar{os.pathsep}{home}/lib/*'
+            sp.run(['java', *shlex.split(ENV.get('JVM_ARGS', '')), '--add-modules', 'jdk.incubator.vector', '-cp', classpath,
                     'org.apache.jena.query.text.cmd.textindexer', '--desc='+asm.as_uri()], check=True)
             require(any(lucene.glob('segments_*')), 'missing_text_segments')
             if lucene != ds:
