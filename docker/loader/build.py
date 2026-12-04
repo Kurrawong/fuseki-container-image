@@ -124,6 +124,25 @@ def prepare_inputs(inputs, tmp, graph, log, threads, manifest):
     return paths, dict(input_count=len(paths), total_decoded_bytes=total, input_preview=preview, input_manifest=MANIFEST)
 
 
+def bulk_load(paths, tmp, ds, mode):
+    # A Java launcher argument file avoids exec's argv limit without joining RDF
+    # documents (which would give repeated blank-node labels a shared scope).
+    args = tmp/'tdbloader.args'
+    def quoted(value):
+        escaped = str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
+        return f'"{escaped}"'
+
+    with args.open('x', encoding='utf-8') as stream:
+        stream.write(f'tdb2.tdbloader\n{quoted("--loc="+str(ds))}\n--loader={mode}\n')
+        for path in paths:
+            print(quoted(path), file=stream)
+    home = ENV.get('JENA_HOME') or str(Path(shutil.which('tdb2.tdbloader')).resolve().parents[1])
+    classpath = os.pathsep.join(filter(None, (f'{home}/lib/*', ENV.get('CLASSPATH'))))
+    logging = ENV.get('LOGGING') or f'-Dlog4j.configurationFile=file:{home}/log4j2.properties'
+    java = ENV.get('JAVA') or (str(Path(ENV['JAVA_HOME'])/'bin/java') if ENV.get('JAVA_HOME') else 'java')
+    sp.run([java, *shlex.split(ENV['JVM_ARGS']), logging, '-cp', classpath, '@'+str(args)], check=True)
+
+
 def stage_manifest(source, dataset, resources):
     # Scratch may be on another filesystem. Keep only a private sibling across cleanup.
     with tempfile.NamedTemporaryFile(dir=dataset, delete=False) as dest:
@@ -261,9 +280,8 @@ def main(log, resources):
             else:
                 ds.mkdir(exist_ok=True)
                 require(not any(ds.iterdir()), 'store_not_empty')
-                for i in range(0, len(paths), 128):
-                    sp.run(['tdb2.tdbloader', '--loc='+str(ds), '--loader='+mode, *paths[i:i+128]], check=True)
-                    log.add('files_done', len(paths[i:i+128]))
+                bulk_load(paths, tmp, ds, mode)
+                log.add('files_done', len(paths))
         else:
             for stage in ('discover', 'preflight', 'load'):
                 log.skip(stage, 'skip_load')

@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -59,6 +60,24 @@ class OfflineBuild(unittest.TestCase):
                 self.assertIsNone(opened)
         self.assertIsNone(opened)
         return result
+
+    def test_single_bulk_load_across_128_files(self):
+        # Inputs 000 and 128 reuse a blank-node label in different documents.
+        for i in range(128):
+            (self.rdf/f'{i:03}.nt').write_text(f'_:same <{P}p> "{i}" .\n')
+        (self.rdf/'128.nq').write_text(f'_:same <{P}p> "128" <{P}g> .\n')
+        calls = self.base/'loader-calls'
+        java = self.base/'java'
+        java.write_text('#!/bin/sh\nfor arg do\n  case "$arg" in\n'
+                        '    @*) if grep -qx tdb2.tdbloader "${arg#@}"; then echo load >> "$CALLS"; fi ;;\n'
+                        '    tdb2.tdbloader) echo load >> "$CALLS" ;;\n  esac\ndone\nexec "$REAL_JAVA" "$@"\n')
+        java.chmod(0o755)
+        self.build(CALLS=str(calls), JAVA=str(java), REAL_JAVA=shutil.which('java'))
+        self.assertEqual(calls.read_text().splitlines(), ['load'])
+        query = f'ASK {{ ?a <{P}p> "0" . GRAPH <{P}g> {{ ?b <{P}p> "128" }} FILTER (?a != ?b) }}'
+        result = subprocess.check_output(['tdb2.tdbquery', '--loc='+str(self.db), '--query=-', '--results=JSON'],
+                                         input=query, text=True)
+        self.assertTrue(json.loads(result)['boolean'])
 
     def test_mix(self):
         (self.rdf/"a #!' .ttl.gz").write_bytes(gzip.compress(b'<item> <http://example.org/p> "v" .'))
