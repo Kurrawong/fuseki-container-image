@@ -1,0 +1,16 @@
+[Unit]
+Description=Serve selected Fuseki generation
+Requires=docker.service
+After=docker.service
+
+[Service]
+EnvironmentFile=/etc/fuseki-site/site.env
+ExecStartPre=/usr/local/sbin/fuseki-manage check
+ExecStart=/usr/local/sbin/fuseki-manage serve
+ExecStop=/usr/local/sbin/fuseki-manage stop
+TimeoutStopSec=90
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

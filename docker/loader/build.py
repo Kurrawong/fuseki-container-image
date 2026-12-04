@@ -1,0 +1,373 @@
+"""Offline generation: private validated inputs -> fresh TDB2 -> indexes -> receipt."""
+import concurrent.futures
+import datetime
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess as sp
+import sys
+import tempfile
+import zlib
+from collections import deque
+from contextlib import ExitStack
+from itertools import islice
+from pathlib import Path
+
+from events import Events, Failure, require
+from settings import inspect
+
+ENV = os.environ
+FORMATS = {'ttl': 'Turtle', 'nt': 'N-Triples', 'trig': 'TriG', 'nq': 'N-Quads', 'rdf': 'RDF/XML'}
+CHUNK = 1024 * 1024
+MANIFEST = 'generation-inputs.jsonl'
+PREVIEW_ROWS, PREVIEW_BYTES = 32, 64 * 1024
+
+
+def flag(name, default=False):
+    v = ENV.get(name, '').lower()
+    if not v:
+        return default
+    if v not in ('true', 'false', 'yes', 'no', '1', '0'):
+        raise Failure('invalid_boolean', option=name)
+    return v in ('true', 'yes', '1')
+
+
+def discover(root, log):
+    def fail(error):
+        raise error
+    files = []
+    ignored = 0
+    for folder, _, names in os.walk(root, onerror=fail):
+        for name in names:
+            p = Path(folder, name)
+            ext = name.lower().removesuffix('.gz').split('.')[-1]
+            if '.' in name.lower().removesuffix('.gz') and ext in FORMATS and not p.is_symlink() and p.is_file():
+                files.append((p, ext))
+            else:
+                ignored += 1
+    log.add('files_ignored', ignored)
+    if not files:
+        raise Failure('no_supported_inputs')
+    return sorted(files)
+
+
+def prepare(job, tmp, graph, log):
+    i, (src, ext) = job
+    try:
+        result = normalize(i, src, ext, tmp, graph, log)
+    except (ValueError, OSError, EOFError, zlib.error, sp.CalledProcessError) as exc:
+        reason = 'riot_failed' if isinstance(exc, sp.CalledProcessError) else 'input_unreadable'
+        raise Failure(reason, input_id=i+1, cause=exc) from exc
+    log.add('files_done', 1)
+    return result
+
+
+def normalize(i, src, ext, tmp, graph, log):
+    decoded = tmp / f'{i}.raw'
+    triple = ext not in ('trig', 'nq')
+    out = tmp / (f'{i}.nt' if triple else f'{i}.nq')
+    digest, count = hashlib.sha256(), 0
+    opener = gzip.open if src.name.lower().endswith('.gz') else open
+    with opener(src, 'rb') as source, decoded.open('wb') as dest:
+        while block := source.read(CHUNK):
+            if b'\0' in block:
+                raise Failure('nul_byte', input_id=i+1)
+            log.add('decoded_bytes', len(block))
+            digest.update(block)
+            count += len(block)
+            dest.write(block)
+    with decoded.open('rb') as source, out.open('wb') as dest:
+        sp.run(['riot', '--strict', '--check', '--syntax='+FORMATS[ext], '--base='+src.as_uri(),
+                '--stream='+out.suffix[1:], '-'], stdin=source, stdout=dest, check=True)
+    decoded.unlink()
+    if triple and graph:
+        # RIOT streaming N-Triples has exactly one statement per line, with literal newlines escaped.
+        quads = out.with_suffix('.nq')
+        suffix = b' <'+graph.encode()+b'> .\n'
+        with out.open('rb') as source, quads.open('wb') as dest:
+            for line in source:
+                if not line.endswith(b' .\n'):
+                    raise Failure('unexpected_riot_output', input_id=i+1)
+                dest.write(line[:-3]+suffix)
+        out.unlink()
+        out = quads
+    return out, {'input_id': i+1, 'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
+
+
+def ordered_prepare(inputs, tmp, graph, log, threads):
+    with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
+        jobs = (pool.submit(prepare, job, tmp, graph, log) for job in enumerate(inputs))
+        pending = deque(islice(jobs, 2 * threads))
+        while pending:
+            yield pending.popleft().result()
+            pending.extend(islice(jobs, 1))
+
+
+def prepare_inputs(inputs, tmp, graph, log, threads, manifest):
+    paths, preview = [], []
+    total = preview_bytes = 0
+    with manifest.open('x', encoding='ascii') as stream:
+        for path, record in ordered_prepare(inputs, tmp, graph, log, threads):
+            line = json.dumps(record, ensure_ascii=True, separators=(',', ':'))
+            stream.write(line + '\n')
+            if len(paths) == len(preview) < PREVIEW_ROWS and preview_bytes + len(line) <= PREVIEW_BYTES:
+                preview.append(record)
+                preview_bytes += len(line)
+            paths.append(path)
+            total += record['decoded_bytes']
+    return paths, dict(input_count=len(paths), total_decoded_bytes=total, input_preview=preview, input_manifest=MANIFEST)
+
+
+def bulk_load(paths, tmp, ds, mode):
+    # A Java launcher argument file avoids exec's argv limit without joining RDF
+    # documents (which would give repeated blank-node labels a shared scope).
+    args = tmp/'tdbloader.args'
+    def quoted(value):
+        escaped = str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
+        return f'"{escaped}"'
+
+    with args.open('x', encoding='utf-8') as stream:
+        stream.write(f'tdb2.tdbloader\n{quoted("--loc="+str(ds))}\n--loader={mode}\n')
+        for path in paths:
+            print(quoted(path), file=stream)
+    home = ENV.get('JENA_HOME') or str(Path(shutil.which('tdb2.tdbloader')).resolve().parents[1])
+    classpath = os.pathsep.join(filter(None, (f'{home}/lib/*', ENV.get('CLASSPATH'))))
+    logging = ENV.get('LOGGING') or f'-Dlog4j.configurationFile=file:{home}/log4j2.properties'
+    java = ENV.get('JAVA') or (str(Path(ENV['JAVA_HOME'])/'bin/java') if ENV.get('JAVA_HOME') else 'java')
+    sp.run([java, *shlex.split(ENV['JVM_ARGS']), logging, '-cp', classpath, '@'+str(args)], check=True)
+
+
+def stage_manifest(source, dataset, resources):
+    # Scratch may be on another filesystem. Keep only a private sibling across cleanup.
+    with tempfile.NamedTemporaryFile(dir=dataset, delete=False) as dest:
+        staged = Path(dest.name)
+        resources.callback(staged.unlink, missing_ok=True)
+        with source.open('rb') as stream:
+            shutil.copyfileobj(stream, dest, CHUNK)
+    return staged
+
+
+def atomic(path, writer):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fp:
+        tmp = Path(fp.name)
+    try:
+        writer(tmp)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def owned_text_index(owner, ds, lucene):
+    try:
+        return owner.is_file() and json.loads(owner.read_text()) == {'dataset': str(ds), 'index': str(lucene)}
+    except (OSError, ValueError):
+        return False
+
+
+def runtime_options(script):
+    # Force the internal role even if an operator supplied a different one.
+    # Only the script path is positional; NULs preserve the three option strings.
+    values = sp.check_output(['sh', '-efu', '-c',
+                              'FUSEKI_RUNTIME_ROLE=build; . "$1"; printf "%s\\0%s\\0%s" "$THREADS" "$JAVA_OPTS" "$JVM_ARGS"',
+                              'runtime-options', str(script)]).decode().split('\0')
+    return dict(zip(('THREADS', 'JAVA_OPTS', 'JVM_ARGS'), values, strict=True))
+
+
+def main(log, resources):
+    log.start('options')
+    require(not sys.argv[1:], 'unexpected_arguments', 'build has no positional options; see docs/loader.md')
+    require(log.detail in ('quiet', 'summary', 'raw'), 'invalid_diagnostics_mode')
+    try:
+        interval = int(ENV.get('BUILD_PROGRESS_SECONDS') or 15)
+    except ValueError as exc:
+        raise Failure('invalid_progress_interval') from exc
+    require(5 <= interval <= 300, 'invalid_progress_interval', 'heartbeat must be 5..300 seconds')
+    log.heartbeat(interval)
+    ENV.update(runtime_options(Path(__file__).resolve().parents[1]/'runtime-options.sh'))
+    log.start('lock')
+    base = Path(ENV.get('FUSEKI_BASE', '/fuseki')).resolve(strict=True)
+    fd = os.open(base, os.O_DIRECTORY | os.O_RDONLY)
+    resources.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        raise Failure('base_busy') from exc
+    log.start('configure')
+    asm = (base/(ENV.get('ASSEMBLER') or 'config.ttl')).resolve()
+    try:
+        os.chdir(asm.parent if ENV.get('ASSEMBLER') else base)
+    except OSError as exc:
+        raise Failure('assembler_unreadable') from exc
+    cfg = inspect(asm) if asm.exists() or ENV.get('ASSEMBLER') else {}
+    ds = Path(ENV.get('DATASET') or cfg.get('dataset') or base/'databases/ds').resolve()
+    skip = flag('SKIP_LOAD')
+    spatial = flag('SPATIAL', 'index' in cfg)
+    text = flag('TEXT', 'text' in cfg)
+    stats, compress, xloader = map(flag, ('STATS', 'COMPRESS', 'USE_XLOADER'))
+    require(not flag('SKIP_VALIDATION'), 'validation_required', 'SKIP_VALIDATION is unsafe and unsupported')
+    threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
+    graph = ENV.get('GRAPH', '')
+    require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'invalid_graph', 'GRAPH must be an absolute IRI')
+    mode = ENV.get('TDB2_MODE') or 'phased'
+    require(mode in ('basic', 'phased', 'parallel', 'sequential', 'light'), 'invalid_loader_mode')
+    index = Path(ENV.get('SPATIAL_INDEX_FILE') or cfg.get('index') or ds/'spatial.index').resolve()
+    srs = ENV.get('SRS_URI') or cfg.get('srs')
+    run = log.run_id
+    backup = None
+    if text:
+        require(cfg.get('text'), 'text_not_configured')
+        require(ds == cfg.get('dataset'), 'text_dataset_mismatch')
+        lucene = cfg['text']
+        if spatial:
+            require(index != lucene and index not in lucene.parents and lucene not in index.parents,
+                    'overlapping_index_paths', 'spatial index and Lucene directory must be separate')
+        require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
+        require(ds not in lucene.parents or not lucene.relative_to(ds).parts[0].startswith('Data-'),
+                'unsafe_text_index_path', 'Lucene directory cannot be in active TDB2 files')
+        owner = lucene/'.loader-owner.json'
+        require(not lucene.exists() or lucene.is_dir(), 'unsafe_text_index_path')
+        if lucene.exists() and any(lucene.iterdir()):
+            require(skip, 'text_index_exists')
+            require(owned_text_index(owner, ds, lucene), 'text_index_unmanaged',
+                    'move previous Lucene files aside offline before reindexing')
+            backup = lucene.with_name(lucene.name+'.before-'+run)
+            require(not backup.exists(), 'text_backup_exists')
+    if spatial:
+        require(not (ds == index or index in ds.parents), 'unsafe_spatial_index_path', 'spatial index overlaps the dataset directory')
+        if ds in index.parents:
+            require(not index.relative_to(ds).parts[0].startswith('Data-') and index.suffix == '.index',
+                    'unsafe_spatial_index_path', 'inside a dataset use a separate .index file outside Data-*')
+        if cfg.get('dataset') not in (None, ds):
+            require('SPATIAL_INDEX_FILE' in ENV and cfg['dataset'] not in index.parents,
+                    'spatial_dataset_mismatch', 'DATASET override also requires a separate SPATIAL_INDEX_FILE')
+        require(not index.exists() or (skip and index.is_file() and index.name.endswith('.index')), 'spatial_index_exists', 'refusing to overwrite spatial index')
+    if skip:
+        if not any(ds.glob('Data-[0-9]*/nodes.dat')):
+            raise Failure('store_missing')
+    else:
+        if ds.exists() and (not ds.is_dir() or any(ds.iterdir())):
+            raise Failure('store_not_empty')
+        require(not xloader or not ds.exists(), 'xloader_store_exists', 'xloader requires an absent dataset directory')
+    version_output = sp.check_output(['riot', '--version'], stderr=sp.STDOUT, text=True)
+    version_match = re.search(r'^Apache Jena RIOT version [\w.+-]+$', version_output, re.MULTILINE)
+    version = version_match[0] if version_match else 'unreported'
+    log.emit('plan', maintenance=skip, loader='xloader' if xloader else mode, workers=threads,
+             spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph))
+    from default_service import plan
+    publish = plan(base, ds, cfg, skip=skip, spatial=spatial, text=text)
+    summary = {'inputs': []}
+    with tempfile.TemporaryDirectory(prefix='jena-', dir=ENV.get('TMP_DIR') or None) as work:
+        tmp = Path(work).resolve()
+        if not skip:
+            log.start('discover')
+            inputs = discover(Path(ENV.get('RDF_DIR') or '/rdf').resolve(), log)
+            log.add('files_total', len(inputs))
+            log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads)
+            paths, summary = prepare_inputs(inputs, tmp, graph, log, threads, tmp/MANIFEST)
+            if xloader:
+                require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'unsafe_xloader_path', 'xloader requires shell-safe dataset and temporary paths')
+            log.start('load', files_total=len(paths), files_done=0)
+            ds.parent.mkdir(exist_ok=True, parents=True)
+            if xloader:
+                sp.run(['tdb2.xloader', '--loc', ds, '--threads', str(threads), '--tmpdir', tmp, *paths], check=True)
+                log.add('files_done', len(paths))
+            else:
+                ds.mkdir(exist_ok=True)
+                require(not any(ds.iterdir()), 'store_not_empty')
+                bulk_load(paths, tmp, ds, mode)
+                log.add('files_done', len(paths))
+        else:
+            for stage in ('discover', 'preflight', 'load'):
+                log.skip(stage, 'skip_load')
+        if spatial:
+            log.start('spatial')
+            index.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=index.parent) as stage:
+                new = Path(stage)/'spatial.index'
+                sp.run(['spatial-index', '--dataset', ds, '--index', new, *(['--srs', srs] if srs else [])], check=True)
+                require(skip or not index.exists(), 'spatial_index_exists')
+                new.replace(index)
+        else:
+            log.skip('spatial', 'disabled')
+        if text:
+            log.start('text')
+            require(hashlib.sha256(asm.read_bytes()).hexdigest() == cfg['assembler_sha256'], 'assembler_changed')
+            if not backup and lucene != ds:
+                require(not lucene.exists() or not any(lucene.iterdir()), 'text_index_exists')
+            if backup:
+                lucene.rename(backup)
+                log.emit('index_backup_created')
+            home = Path(ENV.get('FUSEKI_HOME', '/opt/fuseki'))
+            classpath = f'{home}/fuseki-server.jar{os.pathsep}{home}/lib/*'
+            sp.run(['java', *shlex.split(ENV.get('JVM_ARGS', '')), '--add-modules', 'jdk.incubator.vector', '-cp', classpath,
+                    'org.apache.jena.query.text.cmd.textindexer', '--desc='+asm.as_uri()], check=True)
+            require(any(lucene.glob('segments_*')), 'missing_text_segments')
+            if lucene != ds:
+                atomic(owner, lambda p: p.write_text(json.dumps({'dataset': str(ds), 'index': str(lucene)})))
+        else:
+            log.skip('text', 'disabled')
+        if stats:
+            log.start('stats')
+            active = max(p.parent for p in ds.glob('Data-[0-9]*/nodes.dat'))
+            def write_stats(path):
+                with path.open('wb') as dest:
+                    sp.run(['tdb2.tdbstats', '--graph=urn:x-arq:UnionGraph', '--loc='+str(ds)], stdout=dest, check=True)
+            atomic(active/'stats.opt', write_stats)
+        else:
+            log.skip('stats', 'disabled')
+        if compress:
+            log.start('export')
+            def dump(path):
+                cmd = ['tdb2.tdbdump', '--output=nquads', '--loc='+str(ds)]
+                with gzip.open(path, 'wb') as dest, sp.Popen(cmd, stdout=sp.PIPE) as proc:
+                    try:
+                        shutil.copyfileobj(proc.stdout, dest, CHUNK)
+                    finally:
+                        proc.stdout.close()
+                    if proc.wait():
+                        raise sp.CalledProcessError(proc.returncode, cmd)
+            atomic(ds/'export.nq.gz', dump)
+            log.add('compressed_bytes', (ds/'export.nq.gz').stat().st_size)
+        else:
+            log.skip('export', 'disabled')
+        if not skip:
+            staged = stage_manifest(tmp/MANIFEST, ds, resources)
+        log.start('cleanup')  # private scratch removal may take time or fail
+    log.start('receipt')
+    # Explicit public schema: do not spill assembler-internal keys into the receipt.
+    receipt = {'receipt_version': 1 if skip else 2, 'run_id': run, 'utc': datetime.datetime.now(datetime.UTC).isoformat(), 'dataset': str(ds),
+               'assembler': str(asm) if cfg else None, 'assembler_sha256': cfg.get('assembler_sha256'),
+               'configured_text_directory': str(cfg['text']) if 'text' in cfg else None,
+               **summary, 'jena': version, 'python': platform.python_version(), 'graph': graph if not skip and graph else None,
+               'loader_code_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                                      for p in Path(__file__).parent.glob('*.py')},
+               'skip_load': skip, 'loader': None if skip else ('xloader' if xloader else mode), 'threads': threads,
+               'text_enabled': text, 'spatial_index': str(index) if spatial else None, 'srs_uri': srs if spatial else None,
+               'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
+    name = ('maintenance-'+run if skip else 'generation')+'.json'
+    with ExitStack() as rollback:
+        if not skip:
+            staged.replace(ds/MANIFEST)
+            rollback.callback((ds/MANIFEST).unlink, missing_ok=True)
+        atomic(ds/name, lambda p: p.write_text(json.dumps(receipt, indent=2)+'\n'))
+        rollback.callback((ds/name).unlink, missing_ok=True)
+        if publish:
+            publish()
+        rollback.pop_all()
+    log.emit('receipt_written', kind='maintenance' if skip else 'generation')
+
+
+if __name__ == '__main__':
+    log = Events()
+    with ExitStack() as resources:
+        try:
+            main(log, resources)
+        except Exception as exc:  # noqa: BLE001 - sanitize all errors at the process boundary
+            sys.exit(log.end(exc))
+        sys.exit(log.end())

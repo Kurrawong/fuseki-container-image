@@ -1,0 +1,42 @@
+<!-- dataset-info navigation -->
+<template id="dataset-info-action"><a href="./$/dataset-info" class="btn btn-primary ms-md-2 mt-2 mt-md-0 d-block d-md-inline-block"><svg aria-hidden="true" width="1em" height="1em" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-.125em"><path d="M2 6a6 6 0 1 1 .5 5M2 2.5V6h3.5M8 4.5V8l2.5 1.5"/></svg> provenance</a></template>
+<script type="module">
+  const app = document.getElementById('app');
+  const template = document.getElementById('dataset-info-action').content.firstElementChild;
+  const states = new WeakMap();
+  let queue = Promise.resolve();
+  function inspect(row) {
+    const name = row.cells[0]?.textContent.trim();
+    const cell = row.cells[1];
+    if (!cell || !Array.from(cell.querySelectorAll('button')).some(b => b.textContent.trim() === 'info')) return;
+    const previous = states.get(row);
+    if (previous?.name === name && previous.cell === cell) {
+      if (previous.link && !cell.contains(previous.link)) cell.append(previous.link);
+      return;
+    }
+    previous?.link?.remove();
+    const state = {name, cell};
+    states.set(row, state);
+    const current = () => row.isConnected && states.get(row) === state && row.cells[0]?.textContent.trim() === name;
+    // Only inspect visible rows, serially: each lookup may open a bounded receipt reader.
+    queue = queue.then(async () => {
+      if (!current()) return;
+      const url = new URL(template.getAttribute('href'), document.baseURI);
+      url.searchParams.set('service', name);
+      const response = await fetch(url, {headers: {Accept: 'application/json'}});
+      if (!response.ok) return;
+      const data = await response.json();
+      if (!current() || data.service !== name || !(data.generation?.status === 'recorded' || data.maintenance?.some(r => r.status === 'recorded'))) return;
+      state.link = template.cloneNode(true);
+      state.link.href = url;
+      cell.append(state.link);
+    }).catch(() => {}); // The stock table remains usable when receipts are unavailable.
+  }
+  function sync() {
+    if (!['', '#', '#/'].includes(location.hash)) return;
+    app.querySelectorAll('tbody tr').forEach(inspect);
+  }
+  new MutationObserver(sync).observe(app, {childList:true, characterData:true, subtree:true});
+  sync();
+</script>
+<!-- end dataset-info navigation -->

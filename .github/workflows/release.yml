@@ -1,63 +1,55 @@
 name: Release
-
 on:
   release:
-    types:
-      - published
-
-env:
-  IMAGE_NAME: ghcr.io/kurrawong/fuseki
-
+    types: [published]
+permissions:
+  contents: read
+concurrency:
+  group: release-${{ github.event.release.tag_name }}
+  cancel-in-progress: false
 jobs:
-  build:
-    runs-on: ubuntu-latest
-
+  amd64:
+    uses: ./.github/workflows/image.yml
+    with:
+      arch: amd64
+  arm64:
+    uses: ./.github/workflows/image.yml
+    with:
+      arch: arm64
+  publish:
+    needs: [amd64, arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      IMAGE: ghcr.io/kurrawong/fuseki
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+      AMD_DIGEST: ${{ needs.amd64.outputs.digest }}
+      ARM_DIGEST: ${{ needs.arm64.outputs.digest }}
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: latest
-
-      - name: Get release version
-        id: version
-        run: echo "VALUE=$(npx --yes semver ${{ github.event.release.tag_name }})" >> "$GITHUB_OUTPUT"
-
-      - uses: go-task/setup-task@v1
-
-      - name: Verify image runtime behavior
-        run: task fuseki:verify:ci
-
-      - name: Docker metadata
-        id: metadata
-        uses: docker/metadata-action@v5
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
-
-      - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v3
+          artifact-ids: ${{ needs.amd64.outputs.artifact }}
+          path: ${{ runner.temp }}/amd64
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
-      - name: Set up and use Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build container image and push
-        uses: docker/build-push-action@v5
-        with:
-          context: ./docker
-          file: ./docker/Dockerfile
-          push: true
-          tags: ${{ steps.metadata.outputs.tags }}
-          labels: ${{ steps.metadata.outputs.labels }}
-          platforms: linux/amd64,linux/arm64
+          artifact-ids: ${{ needs.arm64.outputs.artifact }}
+          path: ${{ runner.temp }}/arm64
+          merge-multiple: true
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Publish only the explicit version, after both attested artifacts pass
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          layout="$RUNNER_TEMP/release"
+          digest=$(python3 scripts/ci/oci.py combine "$layout" "$RUNNER_TEMP/amd64" "$AMD_DIGEST" "$RUNNER_TEMP/arm64" "$ARM_DIGEST")
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/ghcr-auth.json"
+          trap 'rm -f "$REGISTRY_AUTH_FILE"' EXIT
+          printf '%s' "$TOKEN" | skopeo login --username "$GITHUB_ACTOR" --password-stdin ghcr.io
+          scripts/ci/promote.sh "$layout" "$IMAGE" "$RELEASE_TAG" "$digest"

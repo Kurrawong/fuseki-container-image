@@ -1,21 +1,25 @@
 name: CI
-
 on:
   pull_request:
-
+  workflow_dispatch:
+  schedule:
+    - cron: '17 4 * * 2'
+permissions:
+  contents: read
 jobs:
-  smoke:
-    runs-on: ubuntu-latest
-
+  image:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    uses: ./.github/workflows/image.yml
+    with:
+      arch: ${{ matrix.arch }}
+  upstream:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-
-      - name: Set up Node
-        uses: actions/setup-node@v4
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
-          node-version: latest
-
-      - uses: go-task/setup-task@v1
-
-      - name: Verify image runtime behavior
-        run: task fuseki:verify:ci
+          persist-credentials: false
+      - run: python3 scripts/check-jena.py
