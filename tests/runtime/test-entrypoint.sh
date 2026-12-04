@@ -47,7 +47,10 @@ serve() { # serve BASE [docker options...] -- [command...]
 }
 stop() { docker rm -f "$name" >/dev/null; }
 cmdline() { docker exec "$name" sh -c 'tr "\000" "\n" < /proc/1/cmdline'; }
-has_config() { cmdline | grep -qx -- "--config=$1"; }
+# Drain producer output: grep -q can close the pipe early, making Docker fail
+# with a broken pipe under pipefail even though the expected line was present.
+has_config() { cmdline | grep -Fx -- "--config=$1" >/dev/null; }
+log_contains() { docker logs "$name" 2>&1 | grep -F -- "$1" >/dev/null; }
 http() { docker exec "$name" curl -sS -u "admin:$ADMIN_PASSWORD" "$@"; }
 # A 4-way cross join over 300 triples runs for minutes unless a timeout fires.
 heavy_query() {
@@ -59,7 +62,7 @@ heavy_query() {
 
 ## Command dispatch
 [[ $(docker run --rm "$image" echo dispatched) == dispatched ]] || fail "arbitrary command"
-docker run --rm "$image" riot --version | grep -q 'RIOT' || fail "Jena CLI tool"
+docker run --rm "$image" riot --version | grep -F 'RIOT' >/dev/null || fail "Jena CLI tool"
 [[ $(docker run --rm -e THREADS=bogus "$image" sh -c 'echo "$PWD ${JVM_ARGS%% *}"') == '/ -Xmx'* ]] ||
   fail "commands get single-JVM defaults and keep the image working directory despite THREADS"
 # Legacy `command: /opt/fuseki/entrypoint.sh` and repeated self references must
@@ -77,7 +80,7 @@ docker run --rm -v "$tmp/legacy:/fuseki" --entrypoint sh "$image" -ec '
   mkdir /fuseki/configuration /fuseki/databases /fuseki/system_files /fuseki/templates'
 serve "$tmp/legacy" -- /opt/fuseki/entrypoint.sh   # the 6.2 CMD
 ! has_config /fuseki/config.ttl || fail "legacy stock config.ttl applied"
-docker logs "$name" 2>&1 | grep -q 'not applying /fuseki/config.ttl' || fail "missing legacy notice"
+log_contains 'not applying /fuseki/config.ttl' || fail "missing legacy notice"
 [[ $(docker exec "$name" readlink /proc/1/cwd) == / ]] || fail "server cwd changed"
 stop
 as_owner 'sed -i "s/\"30000\"/\"500\"/" legacy/config.ttl'
@@ -182,7 +185,7 @@ mkdir -m 777 "$tmp/ro/configuration"
 sed 's/"bundled"/"operator"/' "$tmp/bundled/extra.ttl" > "$tmp/operator.ttl"
 chmod -R a+rX "$tmp"/{bundled,templates,operator.ttl}
 serve "$tmp/ro" "${bundles[@]}" -v "$tmp/operator.ttl:/fuseki/configuration/extra.ttl:ro"
-docker logs "$name" 2>&1 | grep -q 'bundled /opt/fuseki/configuration was not copied' || fail "no read-only warning"
+log_contains 'bundled /opt/fuseki/configuration was not copied' || fail "no read-only warning"
 http "localhost:$port/\$/datasets" | jq -e '[.datasets[]."ds.name"] == ["/operator"]' >/dev/null || fail "operator file replaced"
 docker exec "$name" test -f /fuseki/templates/config-site || fail "templates skipped after configuration warning"
 stop
@@ -206,7 +209,7 @@ for ((i=0;i<60;i++)); do
   if docker exec "$name" curl -fsS "localhost:3030/\$/ping" >/dev/null 2>&1; then break; fi
   sleep 1
 done
-cmdline | grep -qx -- -Xmx77m || fail "server did not use baked JAVA_OPTS"
-! cmdline | grep -q -- '-XX:ActiveProcessorCount' || fail "server added automatic flags to baked JAVA_OPTS"
+cmdline | grep -Fx -- -Xmx77m >/dev/null || fail "server did not use baked JAVA_OPTS"
+! cmdline | grep -F -- '-XX:ActiveProcessorCount' >/dev/null || fail "server added automatic flags to baked JAVA_OPTS"
 stop
 printf 'Entrypoint dispatch, legacy/fresh timeout, working directory, relative assembler, bundle and baked JAVA_OPTS checks passed.\n'
