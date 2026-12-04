@@ -22,11 +22,19 @@ public final class SpatialIndexer {
             if (dirs.noneMatch(p -> Files.isDirectory(p) && p.getFileName().toString().matches("Data-[0-9]+")))
                 throw new IllegalArgumentException("Not an existing TDB2 store: " + store);
         }
+        var requested = Path.of(line.getOptionValue("index")).toAbsolutePath();
+        if (!Files.notExists(requested, java.nio.file.LinkOption.NOFOLLOW_LINKS))
+            throw new IllegalArgumentException("Spatial index destination is occupied: " + requested);
+        var index = requested.getParent().toRealPath().resolve(requested.getFileName());
+        for (var part : index) {
+            if (part.toString().startsWith("Data-"))
+                throw new IllegalArgumentException("Spatial index overlaps TDB2 data: " + index);
+        }
         var dataset = TDB2Factory.connectDataset(store.toString());
         try {
             // setupSpatialIndex would silently reuse an existing index. Rebuild
             // instead; Jena 6.3 selects the most frequent SRS or falls back to CRS84.
-            SpatialIndexIoKryo.buildSpatialIndex(dataset, line.getOptionValue("srs"), Path.of(line.getOptionValue("index")));
+            SpatialIndexIoKryo.buildSpatialIndex(dataset, line.getOptionValue("srs"), index);
         } finally {
             dataset.close();
         }

@@ -59,6 +59,17 @@ docker run --rm "${mounts[@]}" --entrypoint cat "$image" "$store/generation-inpu
          --arg nq "$(sha256sum testdata/persisted.nq | cut -d' ' -f1)" '
     map(.input_id) == [1, 2] and map(.sha256_decoded) == [$ttl, $nq]
   '
+# An occupied destination must be refused without altering the stopped store.
+victim=$(docker run --rm "${mounts[@]}" --entrypoint find "$image" "$store" -name nodes.dat -print -quit)
+[[ -n $victim ]]
+checksum() { docker run --rm "${mounts[@]}" --entrypoint sha256sum "$image" "$victim"; }
+before=$(checksum)
+if docker run --rm "${mounts[@]}" "$image" spatial-index --dataset "$store" --index "$victim" >"$capture/refusal" 2>&1; then
+  echo 'spatial-index accepted an occupied path' >&2; exit 1
+fi
+grep -Fq 'Spatial index destination is occupied' "$capture/refusal"
+[[ $(checksum) == "$before" ]]
+# The ASK checks below also verify the store remains queryable after refusal.
 # Check offline artifacts before Fuseki can create its own empty indexes.
 docker run --rm "${mounts[@]}" --entrypoint sh "$image" -ec '
   test -s "$1/spatial.index"

@@ -157,10 +157,14 @@ printf '\n# config revision\n' >> "$site/config.ttl"; reload
 third=$(current); [[ $third != "$second" && $(rollback) == "$second" && $(vols) == 2 && ! -d $root/releases/$first ]]
 seed=$(docker create "$(<"$root/image")"); alt=$(docker commit --change "LABEL qa=$FUSEKI_CONTAINER" "$seed"); echo "$alt" > "$root/image"
 KEEP_EXTRA=1 reload; fourth=$(current); [[ $fourth != "$third" && $(rollback) == "$third" && $(docker inspect -f '{{.Image}}' "$FUSEKI_CONTAINER") == "$alt" && $(vols) == 3 ]]
-reload; [[ $(current) == "$fourth" && $(vols) == 2 ]]
+# The second generation is now an extra. Lower retention and explicitly select it.
+KEEP_EXTRA=0 "$manage" rollback "$second" >> "$root/reload.log" 2>&1
+[[ $(current) == "$second" && $(rollback) == "$fourth" && $(vols) == 2 ]]; query one
+"$manage" rollback "$fourth" >> "$root/reload.log" 2>&1
+[[ $(current) == "$fourth" && $(vols) == 2 ]]
 # Bad candidate credentials; serving old release uses its captured credentials, not the bad environment.
 reject env PROBE_PASSWORD=wrong "$manage" reload >> "$root/reload.log" 2>&1
-[[ $(current) == "$fourth" && $(rollback) == "$third" && $(vols) == 2 ]]; query one
+[[ $(current) == "$fourth" && $(rollback) == "$second" && $(vols) == 2 ]]; query one
 # Different input and candidate-specific probe. Simulate interruption after pointer switch.
 write_batch two; ask two > "$site/probe.rq"; touch "$root/crash"; reject reload
 [[ -f $root/pending.json ]]; reject "$manage" check >> "$root/reload.log" 2>&1; reload; fifth=$(current); query two

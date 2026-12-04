@@ -157,10 +157,10 @@ def volume_info(gen):
     return v
 
 
-def collect():
+def collect(rollback_target=None):
     # Only registry entries count; never enumerate/delete unrelated release directories.
     need(not (ROOT / "pending.json").exists(), "unresolved cutover; refusing collection")
-    protected = {selected("current"), selected("rollback")}
+    protected = {selected("current"), selected("rollback"), rollback_target}
     keep = number("KEEP_EXTRA", 0, 0, 20)
     entries = sorted(REG.glob("gen.*"), key=lambda p: p.lstat().st_mtime_ns, reverse=True)
     clean = True
@@ -592,7 +592,8 @@ def main():
             trusted(RELEASES / gen / "verified")  # reject foreign targets before recovery or collection
         if (ROOT / "pending.json").exists():
             recover()
-        clean = collect()
+        rollback_target = gen if action == "rollback" else None
+        clean = collect(rollback_target)
         try:
             if action == "reload":
                 reload(clean)
@@ -609,7 +610,7 @@ def main():
             raise
         finally:
             if not (ROOT / "pending.json").exists():
-                collect()
+                collect(rollback_target)
             if "failure" in ATTEMPT:
                 try:
                     store(ROOT / "last-failure.json", canonical(ATTEMPT))

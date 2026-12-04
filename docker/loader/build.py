@@ -205,6 +205,9 @@ def main(log, resources):
         require(cfg.get('text'), 'text_not_configured')
         require(ds == cfg.get('dataset'), 'text_dataset_mismatch')
         lucene = cfg['text']
+        if spatial:
+            require(index != lucene and index not in lucene.parents and lucene not in index.parents,
+                    'overlapping_index_paths', 'spatial index and Lucene directory must be separate')
         require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
         require(ds not in lucene.parents or not lucene.relative_to(ds).parts[0].startswith('Data-'),
                 'unsafe_text_index_path', 'Lucene directory cannot be in active TDB2 files')

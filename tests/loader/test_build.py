@@ -129,8 +129,20 @@ class OfflineBuild(unittest.TestCase):
         spatial.chmod(0o755)
         (self.rdf/'in.ttl').write_text(f'<{P}subject> <{P}label> "match me" .')
         opts = {'PATH': str(self.base)+':'+os.environ['PATH']}
+        lucene = self.base/'lucene'
+        for path in (lucene/'spatial.index', lucene, lucene.parent):
+            self.build(False, SPATIAL_INDEX_FILE=str(path), **opts)
+            self.assertEqual(self.events[-1]['reason'], 'overlapping_index_paths')
+            self.assertFalse(list(self.db.glob('Data-*')))
+            self.assertFalse(lucene.exists())
         self.build(**opts)
-        self.assertTrue(list((self.base/'lucene').glob('segments_*')))
+        self.assertTrue(list(lucene.glob('segments_*')))
+        snapshot = {p.name: p.read_bytes() for p in lucene.iterdir()}
+        self.build(False, SKIP_LOAD='true', SPATIAL_INDEX_FILE=str(lucene/'spatial.index'), **opts)
+        self.assertEqual(self.events[-1]['reason'], 'overlapping_index_paths')
+        self.assertEqual(snapshot, {p.name: p.read_bytes() for p in lucene.iterdir()})
+        self.assertFalse(list(self.base.glob('lucene.before-*')))
+        self.assertFalse(list(self.db.glob('maintenance-*.json')))
         self.build(SKIP_LOAD='1', **opts)
         self.assertEqual((self.db/'spatial.index').read_text(), 'index\n')
         self.assertTrue(list(self.base.glob('lucene.before-*')))
