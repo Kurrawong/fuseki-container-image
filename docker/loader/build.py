@@ -21,6 +21,7 @@ from pathlib import Path
 
 from events import Events, Failure, require
 from settings import inspect
+from xloader_java import java_arg
 
 ENV = os.environ
 FORMATS = {'ttl': 'Turtle', 'nt': 'N-Triples', 'trig': 'TriG', 'nq': 'N-Quads', 'rdf': 'RDF/XML'}
@@ -129,14 +130,10 @@ def bulk_load(paths, tmp, ds, mode):
     # A Java launcher argument file avoids exec's argv limit without joining RDF
     # documents (which would give repeated blank-node labels a shared scope).
     args = tmp/'tdbloader.args'
-    def quoted(value):
-        escaped = str(value).replace('\\', '\\\\').replace('"', '\\"').replace('\n', '\\n').replace('\r', '\\r')
-        return f'"{escaped}"'
-
     with args.open('x', encoding='utf-8') as stream:
-        stream.write(f'tdb2.tdbloader\n{quoted("--loc="+str(ds))}\n--loader={mode}\n')
+        stream.write(f'tdb2.tdbloader\n{java_arg("--loc="+str(ds))}\n--loader={mode}\n')
         for path in paths:
-            print(quoted(path), file=stream)
+            print(java_arg(str(path)), file=stream)
     home = ENV.get('JENA_HOME') or str(Path(shutil.which('tdb2.tdbloader')).resolve().parents[1])
     classpath = os.pathsep.join(filter(None, (f'{home}/lib/*', ENV.get('CLASSPATH'))))
     logging = ENV.get('LOGGING') or f'-Dlog4j.configurationFile=file:{home}/log4j2.properties'
@@ -210,15 +207,22 @@ def main(log, resources):
     skip = flag('SKIP_LOAD')
     spatial = flag('SPATIAL', 'index' in cfg)
     text = flag('TEXT', 'text' in cfg)
-    stats, compress, xloader = map(flag, ('STATS', 'COMPRESS', 'USE_XLOADER'))
+    stats = flag('STATS', True)
+    compress, xloader = map(flag, ('COMPRESS', 'USE_XLOADER'))
     validate = not flag('SKIP_VALIDATION')
     check_nul = not flag('SKIP_NUL_CHECK')
     threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
     graph = ENV.get('GRAPH', '')
-    require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'invalid_graph', 'GRAPH must be an absolute IRI')
+    iri = r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+'
+    require(not graph or re.fullmatch(iri, graph), 'invalid_graph', 'GRAPH must be an absolute IRI')
+    stats_graphs = list(dict.fromkeys(ENV.get('STATS_GRAPH', '').split())) or ['combined']
+    require(not stats or all(g in ('combined', 'default', 'union') or re.fullmatch(iri, g) for g in stats_graphs),
+            'invalid_stats_graph', 'STATS_GRAPH must be a whitespace-separated list of combined, default, union, or absolute graph IRIs')
     mode = ENV.get('TDB2_MODE') or 'phased'
     require(mode in ('basic', 'phased', 'parallel', 'sequential', 'light'), 'invalid_loader_mode')
-    index = Path(ENV.get('SPATIAL_INDEX_FILE') or cfg.get('index') or ds/'spatial.index').resolve()
+    configured_index = cfg.get('index')
+    index_override = ENV.get('SPATIAL_INDEX_FILE')
+    index = Path(index_override or configured_index or ds/'spatial.index').resolve()
     srs = ENV.get('SRS_URI') or cfg.get('srs')
     run = log.run_id
     backup = None
@@ -226,9 +230,11 @@ def main(log, resources):
         require(cfg.get('text'), 'text_not_configured')
         require(ds == cfg.get('dataset'), 'text_dataset_mismatch')
         lucene = cfg['text']
-        if spatial:
-            require(index != lucene and index not in lucene.parents and lucene not in index.parents,
-                    'overlapping_index_paths', 'spatial index and Lucene directory must be separate')
+        # textindexer uses the original assembler even when the spatial stage is off.
+        for spatial_path in (configured_index, index if spatial else None):
+            if spatial_path is not None:
+                require(spatial_path != lucene and spatial_path not in lucene.parents and lucene not in spatial_path.parents,
+                        'overlapping_index_paths', 'spatial index and Lucene directory must be separate')
         require(lucene != ds and lucene not in ds.parents, 'text_index_colocated')
         require(ds not in lucene.parents or not lucene.relative_to(ds).parts[0].startswith('Data-'),
                 'unsafe_text_index_path', 'Lucene directory cannot be in active TDB2 files')
@@ -246,7 +252,7 @@ def main(log, resources):
             require(not index.relative_to(ds).parts[0].startswith('Data-') and index.suffix == '.index',
                     'unsafe_spatial_index_path', 'inside a dataset use a separate .index file outside Data-*')
         if cfg.get('dataset') not in (None, ds):
-            require('SPATIAL_INDEX_FILE' in ENV and cfg['dataset'] not in index.parents,
+            require(index_override and index != configured_index and cfg['dataset'] not in index.parents,
                     'spatial_dataset_mismatch', 'DATASET override also requires a separate SPATIAL_INDEX_FILE')
         require(not index.exists() or (skip and index.is_file() and index.name.endswith('.index')), 'spatial_index_exists', 'refusing to overwrite spatial index')
     if skip:
@@ -279,7 +285,20 @@ def main(log, resources):
             log.start('load', files_total=len(paths), files_done=0)
             ds.parent.mkdir(exist_ok=True, parents=True)
             if xloader:
-                sp.run(['tdb2.xloader', '--loc', ds, '--threads', str(threads), '--tmpdir', tmp, *paths], check=True)
+                # Keep the shell invocation and both Java passes below exec's
+                # argument limit. The shim moves the list before the main class.
+                args = tmp/'xloader-inputs.args'
+                with args.open('x', encoding='utf-8') as stream:
+                    for path in paths:
+                        print(path, file=stream)
+                shim = tmp/'xloader-java'
+                wrapper = Path(__file__).with_name('xloader_java.py')
+                shim.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -B {shlex.quote(str(wrapper))} "$@"\n')
+                shim.chmod(0o700)
+                env = {**ENV, 'JAVA': str(shim), 'XLOADER_REAL_JAVA': ENV.get('JAVA') or 'java',
+                       'XLOADER_INPUTS': str(args)}
+                sp.run(['tdb2.xloader', '--loc', ds, '--threads', str(threads), '--tmpdir', tmp, '@'+str(args)],
+                       env=env, check=True)
                 log.add('files_done', len(paths))
             else:
                 ds.mkdir(exist_ok=True)
@@ -289,16 +308,6 @@ def main(log, resources):
         else:
             for stage in ('discover', 'preflight', 'load'):
                 log.skip(stage, 'skip_load')
-        if spatial:
-            log.start('spatial')
-            index.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=index.parent) as stage:
-                new = Path(stage)/'spatial.index'
-                sp.run(['spatial-index', '--dataset', ds, '--index', new, *(['--srs', srs] if srs else [])], check=True)
-                require(skip or not index.exists(), 'spatial_index_exists')
-                new.replace(index)
-        else:
-            log.skip('spatial', 'disabled')
         if text:
             log.start('text')
             require(hashlib.sha256(asm.read_bytes()).hexdigest() == cfg['assembler_sha256'], 'assembler_changed')
@@ -316,12 +325,27 @@ def main(log, resources):
                 atomic(owner, lambda p: p.write_text(json.dumps({'dataset': str(ds), 'index': str(lucene)})))
         else:
             log.skip('text', 'disabled')
+        if spatial:
+            # textindexer may initialize a nested GeoSPARQL dataset and change RDF.
+            # Always build the final spatial snapshot after those changes.
+            log.start('spatial')
+            index.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=index.parent) as stage:
+                new = Path(stage)/'spatial.index'
+                sp.run(['spatial-index', '--dataset', ds, '--index', new, *(['--srs', srs] if srs else [])], check=True)
+                initialized_by_text = text and index == configured_index and index.is_file() and not index.is_symlink()
+                require(skip or not index.exists() or initialized_by_text, 'spatial_index_exists')
+                new.replace(index)
+        else:
+            log.skip('spatial', 'disabled')
         if stats:
             log.start('stats')
             active = max(p.parent for p in ds.glob('Data-[0-9]*/nodes.dat'))
+            home = ENV.get('JENA_HOME') or str(Path(shutil.which('tdb2.tdbstats')).resolve().parents[1])
             def write_stats(path):
                 with path.open('wb') as dest:
-                    sp.run(['tdb2.tdbstats', '--graph=urn:x-arq:UnionGraph', '--loc='+str(ds)], stdout=dest, check=True)
+                    sp.run(['java', *shlex.split(ENV['JVM_ARGS']), '-cp', f'{home}/lib/*',
+                            str(Path(__file__).with_name('BuildStats.java')), str(ds), *stats_graphs], stdout=dest, check=True)
             atomic(active/'stats.opt', write_stats)
         else:
             log.skip('stats', 'disabled')
@@ -350,10 +374,13 @@ def main(log, resources):
                'configured_text_directory': str(cfg['text']) if 'text' in cfg else None,
                **summary, 'jena': version, 'python': platform.python_version(), 'graph': graph if not skip and graph else None,
                'loader_code_sha256': {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
-                                      for p in Path(__file__).parent.glob('*.py')},
+                                      for p in Path(__file__).parent.iterdir() if p.suffix in ('.py', '.java') and p.is_file()},
                'skip_load': skip, 'loader': None if skip else ('xloader' if xloader else mode), 'threads': threads,
                'text_enabled': text, 'spatial_index': str(index) if spatial else None, 'srs_uri': srs if spatial else None,
-               'stats': stats, 'compressed_export': compress, 'text_backup': str(backup) if backup else None}
+               'stats': stats, 'stats_graph': ' '.join(stats_graphs) if stats else None,
+               'compressed_export': compress, 'text_backup': str(backup) if backup else None}
+    if not skip:
+        receipt.update(riot_validation=validate, nul_check=check_nul)
     name = ('maintenance-'+run if skip else 'generation')+'.json'
     with ExitStack() as rollback:
         if not skip:

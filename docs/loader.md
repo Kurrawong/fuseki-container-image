@@ -55,9 +55,10 @@ Stop with `docker stop "$SERVER"`; restarting the container does not reload the 
 | `SKIP_NUL_CHECK` | Default `false`. Set `true` to skip the explicit scan for NUL bytes in the decoded input. RIOT can still reject NULs where they make the RDF invalid. |
 | `TEXT` | Build a Lucene index for `text:query` (e.g. label search), not ordinary triple patterns. Auto-on for a Lucene `text:TextDataset`; false disables the offline stage. True requires the assembler's store to match `DATASET`; fields and analyzer come from the assembler. Use a **dedicated** disk index directory. |
 | `SPATIAL` | Auto-on when the GeoSPARQL dataset specifies `geosparql:spatialIndexFile`. A wrapper without a file does not request a persistent index. Use true/false to override. |
-| `SPATIAL_INDEX_FILE` | Overrides assembler spatial index filename, otherwise defaults to `$DATASET/spatial.index` when spatial indexing is enabled. Run the server with the corresponding settings. Inside a store choose a `.index` file outside `Data-*`. Overriding the assembler's dataset requires an explicit separate spatial index path if spatial indexing is enabled. |
+| `SPATIAL_INDEX_FILE` | Overrides assembler spatial index filename, otherwise defaults to `$DATASET/spatial.index` when spatial indexing is enabled. Run the server with the corresponding settings. Inside a store choose a `.index` file outside `Data-*`. Overriding the assembler's dataset with spatial indexing enabled requires a non-empty override that resolves to a different path from the assembler's index and is outside the assembler's dataset. |
 | `SRS_URI` | Overrides `geosparql:srsUri`; otherwise lets the spatial tool choose. |
-| `STATS` | Off by default. Set true if you want union-graph statistics for query planning. Runs `tdb2.tdbstats` and installs `stats.opt` in the active `Data-*` directory. Optional; a query service does not require this stage. |
+| `STATS` | On by default, including with `SKIP_LOAD=true`. Generates one `stats.opt` for query planning in the active `Data-*` directory. Set `false` to skip generation without deleting any existing stats. |
+| `STATS_GRAPH` | Defaults to `combined` (the default graph plus the named-graph union). Accepts `combined`, `default`, `union` (named graphs only), or absolute named-graph IRIs. Separate multiple selectors with whitespace, for example `-e 'STATS_GRAPH=default https://example.org/graph-a https://example.org/graph-b'`. Each distinct triple across the selection is counted once in the same `stats.opt`. This does not change query graph selection or where RDF is loaded. |
 | `COMPRESS` | Off by default. Set true if you also need a portable RDF copy: `$DATASET/export.nq.gz` contains N-Quads. Leave off if you're just serving TDB2. It doesn't shrink the database or back up indexes, configuration or credentials. |
 
 </details>
@@ -81,7 +82,11 @@ docker run --rm --no-healthcheck -v "${BASE:?}:/fuseki" \
   -e SKIP_LOAD=true -e STATS=true -e TEXT=false -e SPATIAL=false "${IMAGE:?}" build
 ```
 
-Expect a new `stats.opt` and `maintenance-UUID.json`, not a new generation. `SKIP_LOAD` skips input processing, **not** configured index stages; disable the ones you don't want. For an intentional index rebuild, keep the image entrypoint for [store locking and JVM defaults](runtime.md):
+Expect a new `stats.opt` and `maintenance-UUID.json`, not a new generation. `SKIP_LOAD` skips input processing, **not** configured index stages; disable the ones you don't want.
+
+**Text-only maintenance on a GeoSPARQL dataset:** `TEXT=true SPATIAL=false` disables the loader's spatial rebuild stage, but `textindexer` still reads the original assembler. If `text:TextDataset` wraps `geo:GeosparqlDataset`, Jena initializes GeoSPARQL, runs any configured inference or default-geometry processing, and can create a missing spatial index file without recording it in the receipt. An existing spatial index isn't rebuilt. To avoid GeoSPARQL initialization during text-only indexing, put `text:TextDataset` inside `geo:GeosparqlDataset` instead. Keep the configured spatial index path separate from the Lucene directory even for text-only runs. When both stages are enabled, the loader runs text indexing first and then builds the final spatial index from the resulting store.
+
+For an intentional index rebuild, keep the image entrypoint for [store locking and JVM defaults](runtime.md):
 
 - **Text index in its own directory:** the loader moves its previously marked index to `INDEX.before-UUID` and retains it. If rebuilding fails, keep the server stopped, move the incomplete replacement aside, then restore that backup. For an unmanaged index, move the old index aside yourself **before** rebuilding.
 - **`text_index_colocated`:** the [loader](../docker/loader/build.py) refuses a Lucene directory equal to the database directory or one of its parents before loading. The [legacy full-text template](../templates/full-text-search.ttl) uses `/fuseki/databases/myds` for both. In a copy of the assembler, give Lucene its own directory (e.g. `/fuseki/lucene-myds`) and use that file for both build and serve. **Never rename or clear the TDB2 directory** to refresh Lucene.

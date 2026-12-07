@@ -32,7 +32,7 @@ class Manifest(unittest.TestCase):
         self.marker = self.ds/'generation.json'
 
     def run_build(self, sources, prepare, register=None, emit=None):
-        env = {'FUSEKI_BASE': str(self.base), 'DATASET': str(self.ds), 'TMP_DIR': str(self.work), 'USE_XLOADER': '1'}
+        env = {'FUSEKI_BASE': str(self.base), 'DATASET': str(self.ds), 'TMP_DIR': str(self.work), 'USE_XLOADER': '1', 'STATS': 'false'}
         log = Mock(detail='quiet', run_id=str(uuid.uuid4()))
 
         log.emit.side_effect = emit

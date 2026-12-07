@@ -127,8 +127,52 @@ class OfflineBuild(unittest.TestCase):
 
     def test_xloader(self):
         (self.rdf/'data.nt').write_text(f'<{P}s> <{P}p> "x" .')
+        (self.rdf/'named.nq').write_text(f'<{P}n> <{P}p> "named" <{P}original> .\n')
         self.build(USE_XLOADER='1', GRAPH=P+'graph', COMPRESS='1')
-        self.assertIn(f'<{P}graph> .', gzip.decompress((self.db/'export.nq.gz').read_bytes()).decode())
+        dump = gzip.decompress((self.db/'export.nq.gz').read_bytes()).decode()
+        self.assertIn(f'<{P}graph> .', dump)
+        self.assertIn(f'"named" <{P}original> .', dump)
+
+    def test_stats_graph_selection(self):
+        (self.rdf/'input.nq').write_text(
+            f'<{P}s> <{P}defaultOnly> "d" .\n'
+            f'<{P}s> <{P}shared> "d" .\n'
+            f'<{P}s> <{P}shared> "d" <{P}g1> .\n'
+            f'<{P}s> <{P}named1> "n1" <{P}g1> .\n'
+            f'<{P}s> <{P}named1> "n1" <{P}g2> .\n'
+            f'<{P}s> <{P}named2> "n2" <{P}g2> .\n')
+        self.build()
+        stats = next(self.db.glob('Data-*/stats.opt'))
+        for graph, predicates, count in (
+            ('combined', ('defaultOnly', 'shared', 'named1', 'named2'), 4),
+            ('default', ('defaultOnly', 'shared'), 2),
+            ('union', ('shared', 'named1', 'named2'), 3),
+            (P+'g1', ('shared', 'named1'), 2),
+            (f'{P}g1 {P}g2', ('shared', 'named1', 'named2'), 3),
+            (f'default {P}g1', ('defaultOnly', 'shared', 'named1'), 3),
+            (f'default union {P}g1', ('defaultOnly', 'shared', 'named1', 'named2'), 4),
+        ):
+            with self.subTest(graph=graph):
+                if graph == 'combined':
+                    receipt = self.db/'generation.json'
+                else:
+                    self.build(SKIP_LOAD='true', STATS='true', STATS_GRAPH=graph)
+                    receipt = self.db/f"maintenance-{self.events[0]['run_id']}.json"
+                text = stats.read_text()
+                self.assertIn(f'(count {count})', text)
+                self.assertEqual({p for p in ('defaultOnly', 'shared', 'named1', 'named2') if f'<{P}{p}>' in text},
+                                 set(predicates))
+                self.assertEqual(json.loads(receipt.read_text())['stats_graph'], graph)
+        self.build(False, SKIP_LOAD='true', STATS_GRAPH=f'{P}g1 relative')
+        self.assertEqual(self.events[-2]['reason'], 'invalid_stats_graph')
+
+    def test_stats_opt_out(self):
+        (self.rdf/'input.nt').write_text(f'<{P}s> <{P}p> "s" .\n')
+        self.build(STATS='false', STATS_GRAPH='ignored')
+        self.assertFalse(list(self.db.glob('Data-*/stats.opt')))
+        receipt = json.loads((self.db/'generation.json').read_text())
+        self.assertFalse(receipt['stats'])
+        self.assertIsNone(receipt['stats_graph'])
 
     @unittest.skipUnless((Path(os.environ.get('FUSEKI_HOME', '/opt/fuseki'))/'fuseki-server.jar').is_file(), 'requires Fuseki jar')
     def test_text_and_spatial(self):
@@ -162,6 +206,17 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(snapshot, {p.name: p.read_bytes() for p in lucene.iterdir()})
         self.assertFalse(list(self.base.glob('lucene.before-*')))
         self.assertFalse(list(self.db.glob('maintenance-*.json')))
+        assembler = self.asm.read_text()
+        self.asm.write_text(assembler.replace('store/spatial.index', 'lucene/spatial.index'))
+        (lucene/'spatial.index').write_bytes(b'configured index')
+        self.build(False, SKIP_LOAD='true', TEXT='true', SPATIAL='false',
+                   SPATIAL_INDEX_FILE=str(self.base/'elsewhere.index'), **opts)
+        self.assertEqual(self.events[-1]['reason'], 'overlapping_index_paths')
+        self.assertEqual((lucene/'spatial.index').read_bytes(), b'configured index')
+        self.assertFalse(list(self.base.glob('lucene.before-*')))
+        self.assertFalse(list(self.db.glob('maintenance-*.json')))
+        self.asm.write_text(assembler)
+        (lucene/'spatial.index').unlink()
         self.build(SKIP_LOAD='1', **opts)
         self.assertEqual((self.db/'spatial.index').read_text(), 'index\n')
         self.assertTrue(list(self.base.glob('lucene.before-*')))
@@ -183,6 +238,46 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(self.events[-1]['reason'], 'text_index_unmanaged')
         self.build(False, DATASET=str(self.base/'another'), **opts)
         self.assertEqual(self.events[-1]['reason'], 'text_dataset_mismatch')
+
+    @unittest.skipUnless((Path(os.environ.get('FUSEKI_HOME', '/opt/fuseki'))/'fuseki-server.jar').is_file(), 'requires Fuseki jar')
+    def test_final_spatial_build_follows_nested_geo_initialization(self):
+        example = BUILD.parent.parent/'examples/config.ttl'
+        self.asm.write_text(example.read_text().replace('fuseki:dataset <#spatial>', 'fuseki:dataset <#text>')
+                            .replace('text:dataset <#tdb>', 'text:dataset <#spatial>')
+                            .replace('geo:dataset <#text>', 'geo:dataset <#tdb>')
+                            .replace('file:/fuseki/lucene', (self.base/'lucene').as_uri())
+                            .replace('/fuseki/spatial.index', 'store/spatial.index')
+                            .replace('/fuseki/databases/ds', 'store'))
+        geo = 'http://www.opengis.net/ont/geosparql#'
+        (self.rdf/'input.ttl').write_text(f'<{P}s> <{geo}hasGeometry> <{P}g> .\n'
+                                          f'<{P}g> <{geo}asWKT> "POINT (1 2)"^^<{geo}wktLiteral> .\n')
+        # The standalone tool is exercised by the image tests. Here verify that
+        # real textindexer initialized GeoSPARQL before the final spatial build.
+        spatial = self.base/'spatial-index'
+        spatial.write_text('#!/bin/sh\nset -eu\ntest -s "$PWD/store/spatial.index"\n'
+                           'test -n "$(find "$PWD/lucene" -name "segments_*")"\necho final > "$4"\n')
+        spatial.chmod(0o755)
+        self.build(PATH=str(self.base)+':'+os.environ['PATH'])
+        self.assertEqual((self.db/'spatial.index').read_text(), 'final\n')
+
+    def test_dataset_override_requires_distinct_spatial_index(self):
+        self.asm.write_text(self.asm.read_text().replace(
+            'g:dataset [', 'g:spatialIndexFile "shared.index"; g:dataset ['))
+        (self.rdf/'in.ttl').write_text(f'<{P}s> <{P}p> "v" .')
+        self.build(SPATIAL='false')
+        shared = self.base/'shared.index'
+        shared.write_bytes(b'original index')
+        alias = self.base/'alias.index'
+        alias.symlink_to(shared)
+        # The assembler's spatial index lives outside its dataset directory.
+        other = self.base/'other'
+        self.db.rename(other)
+        for override in ('', str(shared), str(alias)):
+            with self.subTest(override=override):
+                self.build(False, DATASET=str(other), SKIP_LOAD='true', SPATIAL='true', SPATIAL_INDEX_FILE=override)
+                self.assertEqual(self.events[-1]['reason'], 'spatial_dataset_mismatch')
+                self.assertEqual(shared.read_bytes(), b'original index')
+                self.assertFalse(list(other.glob('maintenance-*.json')))
 
     def test_text_index_colocated(self):
         for dataset in ('store', 'store/nested/db'):
@@ -216,6 +311,9 @@ class OfflineBuild(unittest.TestCase):
         source.write_text(rdf)
         result = self.build(SKIP_VALIDATION='true', BUILD_DIAGNOSTICS='raw')
         self.assertNotIn('not valid for datatype', result.stderr)
+        receipt = json.loads((self.db/'generation.json').read_text())
+        self.assertIs(receipt['riot_validation'], False)
+        self.assertIs(receipt['nul_check'], True)
 
     def test_nul_opt_out_still_parses_rdf(self):
         source = self.rdf/'input.ttl.gz'
@@ -229,6 +327,9 @@ class OfflineBuild(unittest.TestCase):
         self.assertEqual(self.events[-1]['reason'], 'nul_byte')
         result = self.build(SKIP_NUL_CHECK='true', BUILD_DIAGNOSTICS='raw')
         self.assertIn('not valid for datatype', result.stderr)
+        receipt = json.loads((self.db/'generation.json').read_text())
+        self.assertIs(receipt['riot_validation'], True)
+        self.assertIs(receipt['nul_check'], False)
 
     def test_build_forces_runtime_role(self):
         options = self.base/'runtime options.sh'
