@@ -52,7 +52,7 @@ class Manifest(unittest.TestCase):
             build.main(log, ctx)
 
     @staticmethod
-    def prepared(job, tmp, graph, log):
+    def prepared(job, tmp, graph, log, validate, check_nul):
         i, (source, _) = job
         data = source.encode()
         return tmp/f'{i}.nt', {'input_id': i+1, 'source': source, 'syntax': 'N-Triples', 'decoded_bytes': len(data),
