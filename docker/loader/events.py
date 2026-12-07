@@ -12,7 +12,7 @@ class Failure(Exception):
     def __init__(self, reason, *, input_id=None, cause=None, detail=None, option=None):
         super().__init__(detail or reason)
         self.fields = {'reason': reason}
-        if option in ('SKIP_LOAD', 'SKIP_VALIDATION', 'TEXT', 'SPATIAL', 'STATS', 'COMPRESS', 'USE_XLOADER'):
+        if option in ('SKIP_LOAD', 'SKIP_VALIDATION', 'SKIP_NUL_CHECK', 'TEXT', 'SPATIAL', 'STATS', 'COMPRESS', 'USE_XLOADER'):
             self.fields['option'] = option  # name only, never the supplied value
         if input_id is not None:
             self.fields['input_id'] = input_id

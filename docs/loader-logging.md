@@ -29,7 +29,7 @@ Each UTF-8 line is one object. Version 1 fields common to all events: `v` (integ
 | Event | Meaning / additional fields |
 |---|---|
 | `run_started` | First event, before options, assembler resolution or the nonblocking store lock. |
-| `stage_started`, `stage_finished` | Begin/end of a stage. Finish includes elapsed time and available aggregate counters. |
+| `stage_started`, `stage_finished` | Begin/end of a stage. Preflight start includes the effective `riot_validation` and `nul_check` booleans. Finish includes elapsed time and available aggregate counters. |
 | `plan` | Selected `maintenance`, `loader`, `workers`, `spatial`, `text`, `stats`, `export`, `graph_targeted`. Not proof a stage ran: maintenance still reports a loader selection here but skips loading. |
 | `stage_progress` | Heartbeat for the current stage, elapsed time and available counters. Not necessarily measurable forward progress. |
 | `stage_skipped` | `reason:"skip_load"` for discovery/preflight/load during maintenance; `"disabled"` for unselected optional steps (whether default or explicit). No synthetic skips after a failure. |
@@ -48,7 +48,7 @@ Illustrative nonconsecutive lines (shortened IDs):
 
 Use the **stage and reason together**. Common configuration rejections now have distinct codes. The JSONL envelope remains v1; tolerate new reason codes. `configuration_failed`, `invalid_options` and `stage_failed` remain fallbacks.
 
-* Options: `invalid_boolean` (includes the safe `option` name, never its value), `invalid_graph`, `invalid_loader_mode`, `validation_required`, `invalid_diagnostics_mode`, `invalid_progress_interval`, `unexpected_arguments`.
+* Options: `invalid_boolean` (includes the safe `option` name, never its value), `invalid_graph`, `invalid_loader_mode`, `invalid_diagnostics_mode`, `invalid_progress_interval`, `unexpected_arguments`.
 * Assembler: `assembler_unreadable`, `assembler_query_failed`, `assembler_ambiguous`, `assembler_incomplete`, `assembler_unsupported`, `assembler_cycle`, `assembler_path_invalid`, `assembler_srs_invalid`, `assembler_changed`.
 * Store/lock: `base_busy`, `base_unavailable`, `store_missing`, `store_not_empty`, `xloader_store_exists`, `unsafe_xloader_path`. `default_service_conflict` means the loader cannot safely register the stock query service; preserve the existing configuration and use an explicit assembler.
 * Indexes: `text_not_configured`, `text_dataset_mismatch`, `text_index_colocated`, `unsafe_text_index_path`, `text_index_unmanaged`, `text_index_exists`, `text_backup_exists`, `missing_text_segments`, `spatial_dataset_mismatch`, `unsafe_spatial_index_path`, `spatial_index_exists`.

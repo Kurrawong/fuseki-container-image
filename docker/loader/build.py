@@ -1,4 +1,4 @@
-"""Offline generation: private validated inputs -> fresh TDB2 -> indexes -> receipt."""
+"""Offline generation: private normalized inputs -> fresh TDB2 -> indexes -> receipt."""
 import concurrent.futures
 import datetime
 import fcntl
@@ -57,10 +57,10 @@ def discover(root, log):
     return sorted(files)
 
 
-def prepare(job, tmp, graph, log):
+def prepare(job, tmp, graph, log, validate, check_nul):
     i, (src, ext) = job
     try:
-        result = normalize(i, src, ext, tmp, graph, log)
+        result = normalize(i, src, ext, tmp, graph, log, validate, check_nul)
     except (ValueError, OSError, EOFError, zlib.error, sp.CalledProcessError) as exc:
         reason = 'riot_failed' if isinstance(exc, sp.CalledProcessError) else 'input_unreadable'
         raise Failure(reason, input_id=i+1, cause=exc) from exc
@@ -68,7 +68,7 @@ def prepare(job, tmp, graph, log):
     return result
 
 
-def normalize(i, src, ext, tmp, graph, log):
+def normalize(i, src, ext, tmp, graph, log, validate, check_nul):
     decoded = tmp / f'{i}.raw'
     triple = ext not in ('trig', 'nq')
     out = tmp / (f'{i}.nt' if triple else f'{i}.nq')
@@ -76,14 +76,15 @@ def normalize(i, src, ext, tmp, graph, log):
     opener = gzip.open if src.name.lower().endswith('.gz') else open
     with opener(src, 'rb') as source, decoded.open('wb') as dest:
         while block := source.read(CHUNK):
-            if b'\0' in block:
+            if check_nul and b'\0' in block:
                 raise Failure('nul_byte', input_id=i+1)
             log.add('decoded_bytes', len(block))
             digest.update(block)
             count += len(block)
             dest.write(block)
+    riot_checks = ['--strict', '--check'] if validate else ['--nocheck']
     with decoded.open('rb') as source, out.open('wb') as dest:
-        sp.run(['riot', '--strict', '--check', '--syntax='+FORMATS[ext], '--base='+src.as_uri(),
+        sp.run(['riot', *riot_checks, '--syntax='+FORMATS[ext], '--base='+src.as_uri(),
                 '--stream='+out.suffix[1:], '-'], stdin=source, stdout=dest, check=True)
     decoded.unlink()
     if triple and graph:
@@ -100,20 +101,20 @@ def normalize(i, src, ext, tmp, graph, log):
     return out, {'input_id': i+1, 'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
 
 
-def ordered_prepare(inputs, tmp, graph, log, threads):
+def ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul):
     with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-        jobs = (pool.submit(prepare, job, tmp, graph, log) for job in enumerate(inputs))
+        jobs = (pool.submit(prepare, job, tmp, graph, log, validate, check_nul) for job in enumerate(inputs))
         pending = deque(islice(jobs, 2 * threads))
         while pending:
             yield pending.popleft().result()
             pending.extend(islice(jobs, 1))
 
 
-def prepare_inputs(inputs, tmp, graph, log, threads, manifest):
+def prepare_inputs(inputs, tmp, graph, log, threads, manifest, *, validate, check_nul):
     paths, preview = [], []
     total = preview_bytes = 0
     with manifest.open('x', encoding='ascii') as stream:
-        for path, record in ordered_prepare(inputs, tmp, graph, log, threads):
+        for path, record in ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul):
             line = json.dumps(record, ensure_ascii=True, separators=(',', ':'))
             stream.write(line + '\n')
             if len(paths) == len(preview) < PREVIEW_ROWS and preview_bytes + len(line) <= PREVIEW_BYTES:
@@ -210,7 +211,8 @@ def main(log, resources):
     spatial = flag('SPATIAL', 'index' in cfg)
     text = flag('TEXT', 'text' in cfg)
     stats, compress, xloader = map(flag, ('STATS', 'COMPRESS', 'USE_XLOADER'))
-    require(not flag('SKIP_VALIDATION'), 'validation_required', 'SKIP_VALIDATION is unsafe and unsupported')
+    validate = not flag('SKIP_VALIDATION')
+    check_nul = not flag('SKIP_NUL_CHECK')
     threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
     graph = ENV.get('GRAPH', '')
     require(not graph or re.fullmatch(r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+', graph), 'invalid_graph', 'GRAPH must be an absolute IRI')
@@ -268,8 +270,10 @@ def main(log, resources):
             log.start('discover')
             inputs = discover(Path(ENV.get('RDF_DIR') or '/rdf').resolve(), log)
             log.add('files_total', len(inputs))
-            log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads)
-            paths, summary = prepare_inputs(inputs, tmp, graph, log, threads, tmp/MANIFEST)
+            log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads,
+                      riot_validation=validate, nul_check=check_nul)
+            paths, summary = prepare_inputs(inputs, tmp, graph, log, threads, tmp/MANIFEST,
+                                            validate=validate, check_nul=check_nul)
             if xloader:
                 require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'unsafe_xloader_path', 'xloader requires shell-safe dataset and temporary paths')
             log.start('load', files_total=len(paths), files_done=0)

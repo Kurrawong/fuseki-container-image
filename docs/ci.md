@@ -25,4 +25,11 @@ Only release maintainers need this step. A branch, PR, local build or passing ve
 
 Both native jobs must pass tag validation, scanning and tests. Each transfers its full tested OCI layout, including BuildKit provenance (two-day artifact retention). Only promotion can write packages. It combines the layouts without rebuilding, copies the images and attestations, and verifies the published index digest. There are no staging tags. Check the **remote workflow result and resulting digest** for a specific tag; neither a checkout nor local tests establish publication or current CVE status.
 
+### Maintainer release checklist
+
+1. For a Jena upgrade, update `JENA_VERSION` and the verified Apache archive checksums in [`docker/Dockerfile`](../docker/Dockerfile). Confirm both native image checks pass on the release commit.
+2. Add release notes under [`docs/releases/`](releases/) for the new `JENA-N` tag and update the README's upgrade-guide link. Update the default image tags in the [README](../README.md), [loader guide](loader.md), and [geographic query guide](geographic-queries.md), plus the example tag in the [local quickstart](local-quickstarts.md). Explicit tags are intentional: they make examples reproducible without a moving `latest` tag.
+3. Review other mentions of the previous version for claims that need rechecking. Don't bulk-replace historical release notes, version-specific test results, or links to the exact upstream source used as evidence.
+4. Publish the GitHub release with the matching `JENA-N` tag, then verify that promotion succeeded and the tag resolves to the expected two-architecture index digest in GHCR.
+
 **If promotion fails:** it refuses an existing different digest or a failed registry tag listing. An identical published digest can be verified on a rerun; use a new revision for different content. Retry using the same artifacts before they expire, or rerun both architecture jobs. Restrict registry writers to prevent outside tag races; same-tag workflow runs are serialized. Interrupted copies can leave untagged blobs/manifests. The [offline release guards](../tests/ci/test-release.sh) do not exercise real GHCR permissions, artifact transfer or registry publication.

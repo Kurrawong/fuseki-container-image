@@ -207,6 +207,29 @@ class OfflineBuild(unittest.TestCase):
             self.build(False)
             self.assertFalse(self.db.exists())
 
+    def test_validation_opt_out_keeps_nul_check(self):
+        rdf = f'<{P}s> <{P}p> "not-an-integer"^^<http://www.w3.org/2001/XMLSchema#integer> .\n'
+        source = self.rdf/'input.ttl'
+        source.write_text(rdf + '# NUL in a comment\0\n')
+        self.build(False, SKIP_VALIDATION='true')
+        self.assertEqual(self.events[-1]['reason'], 'nul_byte')
+        source.write_text(rdf)
+        result = self.build(SKIP_VALIDATION='true', BUILD_DIAGNOSTICS='raw')
+        self.assertNotIn('not valid for datatype', result.stderr)
+
+    def test_nul_opt_out_still_parses_rdf(self):
+        source = self.rdf/'input.ttl.gz'
+        source.write_bytes(gzip.compress(b'bad turtle.'))
+        self.build(False, SKIP_VALIDATION='true', SKIP_NUL_CHECK='true')
+        self.assertEqual(self.events[-1]['reason'], 'riot_failed')
+        self.assertFalse(self.db.exists())
+        rdf = f'<{P}s> <{P}p> "not-an-integer"^^<http://www.w3.org/2001/XMLSchema#integer> .\n'
+        source.write_bytes(gzip.compress((rdf + '# NUL\0\n').encode()))
+        self.build(False)
+        self.assertEqual(self.events[-1]['reason'], 'nul_byte')
+        result = self.build(SKIP_NUL_CHECK='true', BUILD_DIAGNOSTICS='raw')
+        self.assertIn('not valid for datatype', result.stderr)
+
     def test_build_forces_runtime_role(self):
         options = self.base/'runtime options.sh'
         options.write_text('test "$FUSEKI_RUNTIME_ROLE" = build && test "$#" = 1 && test "$1" != build || exit 2\n'
