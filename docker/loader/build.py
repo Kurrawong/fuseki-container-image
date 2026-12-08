@@ -1,4 +1,5 @@
 """Offline generation: private normalized inputs -> fresh TDB2 -> indexes -> receipt."""
+import codecs
 import concurrent.futures
 import datetime
 import fcntl
@@ -67,7 +68,7 @@ def prepare(job, tmp, graph, log, validate, check_nul, tolerate):
             raise
         for suffix in ('raw', 'nt', 'nq'):
             (tmp/f'{i}.{suffix}').unlink(missing_ok=True)
-        return None, {'input_id': i+1, 'source': str(src), 'reason': exc.fields['reason']}
+        result = None, {'input_id': i+1, 'source': str(src), 'reason': exc.fields['reason']}
     except (ValueError, OSError, EOFError, zlib.error, sp.CalledProcessError) as exc:
         reason = 'riot_failed' if isinstance(exc, sp.CalledProcessError) else 'input_unreadable'
         raise Failure(reason, input_id=i+1, cause=exc) from exc
@@ -80,8 +81,17 @@ def normalize(i, src, ext, tmp, graph, log, validate, check_nul, tolerate):
     triple = ext not in ('trig', 'nq')
     out = tmp / (f'{i}.nt' if triple else f'{i}.nq')
     digest, count = hashlib.sha256(), 0
-    opener = gzip.open if src.name.lower().endswith('.gz') else open
-    with opener(src, 'rb') as source, decoded.open('wb') as dest:
+    # RDF/XML can declare an encoding other than UTF-8; let its XML parser handle it.
+    decoder = codecs.getincrementaldecoder('utf-8')() if tolerate and ext != 'rdf' else None
+    with ExitStack() as files:
+        raw = files.enter_context(src.open('rb'))
+        source = raw
+        if src.name.lower().endswith('.gz'):
+            # gzip treats an empty stream as EOF, but there must be at least one member.
+            if not raw.peek(1):
+                raise Failure('invalid_gzip', input_id=i+1)
+            source = files.enter_context(gzip.GzipFile(fileobj=raw, mode='rb'))
+        dest = files.enter_context(decoded.open('wb'))
         while True:
             try:
                 block = source.read(CHUNK)
@@ -89,10 +99,15 @@ def normalize(i, src, ext, tmp, graph, log, validate, check_nul, tolerate):
                 if not tolerate:
                     raise
                 raise Failure('invalid_gzip', input_id=i+1) from exc
-            if not block:
-                break
             if check_nul and b'\0' in block:
                 raise Failure('nul_byte', input_id=i+1)
+            if decoder is not None:
+                try:
+                    decoder.decode(block, final=not block)
+                except UnicodeDecodeError as exc:
+                    raise Failure('riot_rejected', input_id=i+1) from exc
+            if not block:
+                break
             log.add('decoded_bytes', len(block))
             digest.update(block)
             count += len(block)
@@ -254,7 +269,7 @@ def main(log, resources):
     compress, xloader = map(flag, ('COMPRESS', 'USE_XLOADER'))
     validate = not flag('SKIP_VALIDATION')
     check_nul = not flag('SKIP_NUL_CHECK')
-    bad_inputs = ENV.get('BAD_INPUTS', 'fail')
+    bad_inputs = ENV.get('BAD_INPUTS') or 'fail'
     require(bad_inputs in ('fail', 'skip'), 'invalid_bad_inputs_policy', 'BAD_INPUTS must be fail or skip')
     threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
     graph = ENV.get('GRAPH', '')
