@@ -1,0 +1,5 @@
+@prefix geo: <http://www.opengis.net/ont/geosparql#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+<https://example.org/park> a geo:Feature ; rdfs:label "Riverside park" ;
+    geo:hasGeometry <https://example.org/point> .
+<https://example.org/point> a geo:Geometry ; geo:asWKT "POINT(153 -27)"^^geo:wktLiteral .

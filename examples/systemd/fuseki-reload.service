@@ -1,0 +1,10 @@
+[Unit]
+Description=Build an isolated generation and switch Fuseki
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/fuseki-site/site.env
+ExecStart=/usr/local/sbin/fuseki-manage reload
+TimeoutStartSec=infinity

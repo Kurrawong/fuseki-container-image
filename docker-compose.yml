@@ -9,7 +9,8 @@ services:
       - fuseki-data:/fuseki
     environment:
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
-      JAVA_OPTS: ${JAVA_OPTS:--Xmx2048m -Xms2048m}
+      # Leave unset/empty to use the image's cgroup-aware JVM defaults.
+      JAVA_OPTS: ${JAVA_OPTS:-}
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:3030/$/ping"]
       interval: 10s
