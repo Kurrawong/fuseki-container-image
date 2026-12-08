@@ -58,10 +58,16 @@ def discover(root, log):
     return sorted(files)
 
 
-def prepare(job, tmp, graph, log, validate, check_nul):
+def prepare(job, tmp, graph, log, validate, check_nul, tolerate):
     i, (src, ext) = job
     try:
-        result = normalize(i, src, ext, tmp, graph, log, validate, check_nul)
+        result = normalize(i, src, ext, tmp, graph, log, validate, check_nul, tolerate)
+    except Failure as exc:
+        if not tolerate or exc.fields['reason'] not in ('nul_byte', 'invalid_gzip', 'riot_rejected'):
+            raise
+        for suffix in ('raw', 'nt', 'nq'):
+            (tmp/f'{i}.{suffix}').unlink(missing_ok=True)
+        return None, {'input_id': i+1, 'source': str(src), 'reason': exc.fields['reason']}
     except (ValueError, OSError, EOFError, zlib.error, sp.CalledProcessError) as exc:
         reason = 'riot_failed' if isinstance(exc, sp.CalledProcessError) else 'input_unreadable'
         raise Failure(reason, input_id=i+1, cause=exc) from exc
@@ -69,24 +75,43 @@ def prepare(job, tmp, graph, log, validate, check_nul):
     return result
 
 
-def normalize(i, src, ext, tmp, graph, log, validate, check_nul):
+def normalize(i, src, ext, tmp, graph, log, validate, check_nul, tolerate):
     decoded = tmp / f'{i}.raw'
     triple = ext not in ('trig', 'nq')
     out = tmp / (f'{i}.nt' if triple else f'{i}.nq')
     digest, count = hashlib.sha256(), 0
     opener = gzip.open if src.name.lower().endswith('.gz') else open
     with opener(src, 'rb') as source, decoded.open('wb') as dest:
-        while block := source.read(CHUNK):
+        while True:
+            try:
+                block = source.read(CHUNK)
+            except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+                if not tolerate:
+                    raise
+                raise Failure('invalid_gzip', input_id=i+1) from exc
+            if not block:
+                break
             if check_nul and b'\0' in block:
                 raise Failure('nul_byte', input_id=i+1)
             log.add('decoded_bytes', len(block))
             digest.update(block)
             count += len(block)
             dest.write(block)
-    riot_checks = ['--strict', '--check'] if validate else ['--nocheck']
-    with decoded.open('rb') as source, out.open('wb') as dest:
-        sp.run(['riot', *riot_checks, '--syntax='+FORMATS[ext], '--base='+src.as_uri(),
-                '--stream='+out.suffix[1:], '-'], stdin=source, stdout=dest, check=True)
+    if tolerate:
+        home = ENV.get('JENA_HOME') or str(Path(shutil.which('riot')).resolve().parents[1])
+        java = ENV.get('JAVA') or (str(Path(ENV['JAVA_HOME'])/'bin/java') if ENV.get('JAVA_HOME') else 'java')
+        cmd = [java, *shlex.split(ENV['JVM_ARGS']), '-cp', f'{home}/lib/*',
+               str(Path(__file__).with_name('NormalizeInput.java')), str(validate).lower(),
+               FORMATS[ext], src.as_uri(), decoded, out, out.suffix[1:]]
+        result = sp.run(cmd)
+        if result.returncode == 42:
+            raise Failure('riot_rejected', input_id=i+1)
+        result.check_returncode()
+    else:
+        riot_checks = ['--strict', '--check'] if validate else ['--nocheck']
+        with decoded.open('rb') as source, out.open('wb') as dest:
+            sp.run(['riot', *riot_checks, '--syntax='+FORMATS[ext], '--base='+src.as_uri(),
+                    '--stream='+out.suffix[1:], '-'], stdin=source, stdout=dest, check=True)
     decoded.unlink()
     if triple and graph:
         # RIOT streaming N-Triples has exactly one statement per line, with literal newlines escaped.
@@ -102,20 +127,33 @@ def normalize(i, src, ext, tmp, graph, log, validate, check_nul):
     return out, {'input_id': i+1, 'source': str(src), 'syntax': FORMATS[ext], 'decoded_bytes': count, 'sha256_decoded': digest.hexdigest()}
 
 
-def ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul):
+def ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul, tolerate):
     with concurrent.futures.ThreadPoolExecutor(max_workers=threads) as pool:
-        jobs = (pool.submit(prepare, job, tmp, graph, log, validate, check_nul) for job in enumerate(inputs))
+        jobs = (pool.submit(prepare, job, tmp, graph, log, validate, check_nul, tolerate)
+                for job in enumerate(inputs))
         pending = deque(islice(jobs, 2 * threads))
         while pending:
             yield pending.popleft().result()
             pending.extend(islice(jobs, 1))
 
 
-def prepare_inputs(inputs, tmp, graph, log, threads, manifest, *, validate, check_nul):
+def prepare_inputs(inputs, tmp, graph, log, threads, manifest, *, validate, check_nul, rejection_report=None):
     paths, preview = [], []
-    total = preview_bytes = 0
-    with manifest.open('x', encoding='ascii') as stream:
-        for path, record in ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul):
+    total = preview_bytes = rejected = 0
+    report = None
+    with ExitStack() as files:
+        stream = files.enter_context(manifest.open('x', encoding='ascii'))
+        for path, record in ordered_prepare(inputs, tmp, graph, log, threads, validate, check_nul, rejection_report is not None):
+            if path is None:
+                if report is None:
+                    fd = os.open(rejection_report, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                    report = files.enter_context(os.fdopen(fd, 'w', encoding='ascii', buffering=1))
+                print(json.dumps(record, ensure_ascii=True), file=report)
+                rejected += 1
+                log.emit('input_rejected', level='warning', input_id=record['input_id'], reason=record['reason'])
+                continue
+            # Accepted-input provenance uses dense ordinals, independently of discovery IDs.
+            record['input_id'] = len(paths)+1
             line = json.dumps(record, ensure_ascii=True, separators=(',', ':'))
             stream.write(line + '\n')
             if len(paths) == len(preview) < PREVIEW_ROWS and preview_bytes + len(line) <= PREVIEW_BYTES:
@@ -123,7 +161,12 @@ def prepare_inputs(inputs, tmp, graph, log, threads, manifest, *, validate, chec
                 preview_bytes += len(line)
             paths.append(path)
             total += record['decoded_bytes']
-    return paths, dict(input_count=len(paths), total_decoded_bytes=total, input_preview=preview, input_manifest=MANIFEST)
+    summary = dict(input_count=len(paths), total_decoded_bytes=total, input_preview=preview, input_manifest=MANIFEST)
+    if rejected:
+        log.emit('inputs_rejected', level='warning', rejected_count=rejected, accepted_count=len(paths))
+        require(paths, 'all_inputs_rejected')
+        summary.update(rejected_input_count=rejected, rejected_input_report=rejection_report.name)
+    return paths, summary
 
 
 def bulk_load(paths, tmp, ds, mode):
@@ -211,6 +254,8 @@ def main(log, resources):
     compress, xloader = map(flag, ('COMPRESS', 'USE_XLOADER'))
     validate = not flag('SKIP_VALIDATION')
     check_nul = not flag('SKIP_NUL_CHECK')
+    bad_inputs = ENV.get('BAD_INPUTS', 'fail')
+    require(bad_inputs in ('fail', 'skip'), 'invalid_bad_inputs_policy', 'BAD_INPUTS must be fail or skip')
     threads = int(ENV['THREADS'])  # validated by runtime-options.sh before any Java tool starts
     graph = ENV.get('GRAPH', '')
     iri = r'[a-zA-Z][a-zA-Z0-9+.-]*:[^\x00-\x20<>"{}|^`\\]+'
@@ -266,7 +311,7 @@ def main(log, resources):
     version_match = re.search(r'^Apache Jena RIOT version [\w.+-]+$', version_output, re.MULTILINE)
     version = version_match[0] if version_match else 'unreported'
     log.emit('plan', maintenance=skip, loader='xloader' if xloader else mode, workers=threads,
-             spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph))
+             spatial=spatial, text=text, stats=stats, export=compress, graph_targeted=bool(graph), bad_inputs=bad_inputs)
     from default_service import plan
     publish = plan(base, ds, cfg, skip=skip, spatial=spatial, text=text)
     summary = {'inputs': []}
@@ -279,7 +324,8 @@ def main(log, resources):
             log.start('preflight', files_total=len(inputs), files_done=0, decoded_bytes=0, workers=threads,
                       riot_validation=validate, nul_check=check_nul)
             paths, summary = prepare_inputs(inputs, tmp, graph, log, threads, tmp/MANIFEST,
-                                            validate=validate, check_nul=check_nul)
+                                            validate=validate, check_nul=check_nul,
+                                            rejection_report=base/f'input-rejections-{run}.jsonl' if bad_inputs == 'skip' else None)
             if xloader:
                 require(all(re.fullmatch(r'[/\w.-]+', str(p)) for p in (tmp, ds)), 'unsafe_xloader_path', 'xloader requires shell-safe dataset and temporary paths')
             log.start('load', files_total=len(paths), files_done=0)
@@ -380,7 +426,7 @@ def main(log, resources):
                'stats': stats, 'stats_graph': ' '.join(stats_graphs) if stats else None,
                'compressed_export': compress, 'text_backup': str(backup) if backup else None}
     if not skip:
-        receipt.update(riot_validation=validate, nul_check=check_nul)
+        receipt.update(riot_validation=validate, nul_check=check_nul, bad_inputs=bad_inputs)
     name = ('maintenance-'+run if skip else 'generation')+'.json'
     with ExitStack() as rollback:
         if not skip:
@@ -392,6 +438,9 @@ def main(log, resources):
             publish()
         rollback.pop_all()
     log.emit('receipt_written', kind='maintenance' if skip else 'generation')
+    if summary.get('rejected_input_count'):
+        log.emit('completed_with_skips', level='warning', rejected_count=summary['rejected_input_count'],
+                 accepted_count=summary['input_count'])
 
 
 if __name__ == '__main__':

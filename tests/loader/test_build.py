@@ -302,6 +302,56 @@ class OfflineBuild(unittest.TestCase):
             self.build(False)
             self.assertFalse(self.db.exists())
 
+    def test_skip_bad_inputs_loads_only_whole_valid_files(self):
+        bad = self.rdf/'a-private-name.ttl'
+        bad.write_text(f'<{P}rejected> <{P}p> <{P}o> .\nnot Turtle!')
+        (self.rdf/'b.ttl.gz').write_bytes(b'not gzip')
+        (self.rdf/'c.ttl').write_bytes(b'# NUL\0')
+        # RIOT --strict --check warns about the lexical form but accepts the file.
+        (self.rdf/'d.ttl').write_text(f'<{P}accepted> <{P}p> "bad integer"^^<http://www.w3.org/2001/XMLSchema#integer> .\n')
+        (self.rdf/'e.trig').write_text(f'<{P}graph> {{ <{P}named> <{P}p> <{P}o> . }}\n')
+        result = self.build(BAD_INPUTS='skip', STATS='false')
+        receipt = json.loads((self.db/'generation.json').read_text())
+        report = self.base/receipt['rejected_input_report']
+        self.assertEqual(report.stat().st_mode & 0o777, 0o600)
+        rows = [json.loads(line) for line in report.read_text().splitlines()]
+        self.assertEqual([r['reason'] for r in rows], ['riot_rejected', 'invalid_gzip', 'nul_byte'])
+        self.assertEqual(rows[0]['source'], str(bad))
+        self.assertNotIn(bad.name, result.stdout)
+        self.assertEqual(receipt['rejected_input_count'], 3)
+        self.assertEqual(receipt['input_preview'][0]['input_id'], 1)
+        self.assertEqual([e['input_id'] for e in self.events if e['event'] == 'input_rejected'], [1, 2, 3])
+        summary, = [e for e in self.events if e['event'] == 'completed_with_skips']
+        self.assertEqual((summary['level'], summary['accepted_count'], summary['rejected_count']), ('warning', 2, 3))
+        dump = subprocess.check_output(['tdb2.tdbdump', '--output=nquads', '--loc='+str(self.db)], text=True)
+        self.assertIn(P+'accepted', dump)
+        self.assertIn(f'<{P}named> <{P}p> <{P}o> <{P}graph>', dump)
+        self.assertNotIn(P+'rejected', dump)
+
+    def test_skip_bad_inputs_fails_if_all_are_rejected(self):
+        (self.rdf/'broken.ttl').write_text('bad turtle.')
+        self.build(False, BAD_INPUTS='skip')
+        end = self.events[-1]
+        self.assertEqual(end['reason'], 'all_inputs_rejected')
+        self.assertFalse(self.db.exists())
+        report = self.base/f"input-rejections-{end['run_id']}.jsonl"
+        self.assertEqual(json.loads(report.read_text())['reason'], 'riot_rejected')
+
+    def test_skip_bad_inputs_does_not_mask_normalizer_failure(self):
+        (self.rdf/'valid.ttl').write_text(f'<{P}s> <{P}p> <{P}o> .\n')
+        java = self.base/'java'
+        java.write_text('#!/bin/sh\nfor arg do\n  case "$arg" in */NormalizeInput.java) exit 70;; esac\ndone\nexec "$REAL_JAVA" "$@"\n')
+        java.chmod(0o755)
+        self.build(False, BAD_INPUTS='skip', JAVA=str(java), REAL_JAVA=shutil.which('java'))
+        self.assertEqual(self.events[-1]['reason'], 'riot_failed')
+        self.assertEqual(self.events[-1]['child_exit'], 70)
+        self.assertFalse(list(self.base.glob('input-rejections-*.jsonl')))
+        self.assertFalse(self.db.exists())
+
+    def test_invalid_bad_inputs_policy(self):
+        self.build(False, BAD_INPUTS='typo')
+        self.assertEqual(self.events[-1]['reason'], 'invalid_bad_inputs_policy')
+
     def test_validation_opt_out_keeps_nul_check(self):
         rdf = f'<{P}s> <{P}p> "not-an-integer"^^<http://www.w3.org/2001/XMLSchema#integer> .\n'
         source = self.rdf/'input.ttl'
