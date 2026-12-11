@@ -4,7 +4,7 @@ ARG JENA_HOME=/opt/jena
 ARG FUSEKI_HOME=/opt/fuseki
 ARG FUSEKI_BASE=/fuseki
 
-FROM amazoncorretto:21-alpine3.23 AS builder
+FROM amazoncorretto:27-alpine3.23 AS builder
 ARG JENA_VERSION
 ARG JENA_HOME
 ARG FUSEKI_HOME
@@ -25,7 +25,7 @@ RUN mkdir -p /tmp/classes "$FUSEKI_HOME/lib" && \
 COPY dataset-info/ /tmp/dataset-info/
 RUN cd /tmp/dataset-info && sh package.sh
 
-FROM amazoncorretto:21-alpine3.23
+FROM amazoncorretto:27-alpine3.23
 ARG JENA_VERSION
 ARG JENA_HOME
 ARG FUSEKI_HOME
