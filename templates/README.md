@@ -67,7 +67,7 @@ See Jena's [GeoSPARQL guide](https://jena.apache.org/documentation/geosparql/) f
 
 ## Refresh the location index
 
-**Location searches don't notice changes to your data** until you rebuild the index. [Back up](../docs/runtime.md#back-up) first, then run this from the folder with `config.ttl` in it:
+**Location searches don't notice changes to your data** until you rebuild the index. Run this from the folder with `config.ttl` in it:
 
 ```sh
 docker stop fuseki

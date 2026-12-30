@@ -35,17 +35,6 @@ To see it, sign in as `admin`, find your dataset in the list and click **provena
 
 The start command only accepts connections from your own computer. Before you change that, put a web proxy with HTTPS in front of the server, and check your [access rules](../examples/access/README.md).
 
-## Back up
-
-Stop the server, then copy the **whole** volume. Never copy it while the server is running.
-
-```sh
-docker stop fuseki
-docker run --rm -v fuseki-data:/fuseki:ro -v "$PWD:/backup" --user root \
-  --entrypoint tar ghcr.io/kurrawong/fuseki:6.4.0-0 czf /backup/fuseki-backup.tar.gz -C /fuseki .
-docker start fuseki
-```
-
 ## Other commands
 
 The image also includes Jena's command-line tools. For example, this checks a file for mistakes. No output means it's fine:
