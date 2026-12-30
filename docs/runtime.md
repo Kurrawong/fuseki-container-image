@@ -85,6 +85,7 @@ A Shiro file says who can sign in and which addresses they can use. It's named a
 
 - **Your file replaces the bundled one,** so include an admin user.
 - **`ADMIN_PASSWORD` only works if your file uses it.** Write `admin = ${ADMIN_PASSWORD}, admin` under `[users]`, or put a password there directly.
+- **You don't have to store plain text passwords.** You can [hash them](../examples/access/README.md#hash-the-passwords) or [use your organisation's accounts](../examples/access/README.md#use-your-organisations-accounts).
 - **Don't edit `/fuseki/shiro.ini`.** That's a copy, and it's replaced every time the server starts.
 
 To learn more, see:
