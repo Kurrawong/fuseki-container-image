@@ -1,33 +1,34 @@
-# Read and edit addresses for one database, with rules for who sees each graph.
+# One database with two addresses: some graphs for everyone, all of them for members.
 # See ../README.md.
-PREFIX access: <http://jena.apache.org/access#>
 PREFIX fuseki: <http://jena.apache.org/fuseki#>
+PREFIX ja:     <http://jena.hpl.hp.com/2005/11/Assembler#>
 PREFIX tdb2:   <http://jena.apache.org/2016/tdb#>
 
 [] a fuseki:Server .
 
-# Reading, at /library/query. Alice and Bob only, and each sees only their graphs.
-<#read> a fuseki:Service ;
+# Everything, at /library/query. Edits go to /library/update.
+<#everything> a fuseki:Service ;
     fuseki:name "library" ;
-    fuseki:allowedUsers "alice", "bob" ;
     fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
-    fuseki:dataset <#filtered> .
-
-# Editing, at /library-edit/update. Alice only. Graph rules don't apply here.
-<#edit> a fuseki:Service ;
-    fuseki:name "library-edit" ;
-    fuseki:allowedUsers "alice" ;
     fuseki:endpoint [ fuseki:operation fuseki:update ; fuseki:name "update" ] ;
     fuseki:dataset <#database> .
 
-# Which graphs each person can see. Anything not listed is hidden.
-<#filtered> a access:AccessControlledDataset ;
-    access:dataset <#database> ;
-    access:registry <#graphs> .
+# Only the graphs listed below, at /library-public/query.
+<#public> a fuseki:Service ;
+    fuseki:name "library-public" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#public-graphs> .
 
-<#graphs> a access:SecurityRegistry ;
-    access:entry ( "alice" <https://example.org/public> <https://example.org/staff> ) ;
-    access:entry ( "bob" <https://example.org/public> ) .
+# Add a ja:namedGraph for each graph that everyone can see.
+<#public-graphs> a ja:RDFDataset ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/books> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/books> ]
+    ] ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/events> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/events> ]
+    ] .
 
 <#database> a tdb2:DatasetTDB2 ;
     tdb2:location "/fuseki/databases/library" .

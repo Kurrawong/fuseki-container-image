@@ -14,7 +14,7 @@ Set these when you create the server, with `-e NAME=value` before the image name
 
 | Setting | What it does |
 | --- | --- |
-| `ADMIN_PASSWORD` | The admin password. **It's `admin` if you don't set it.** It can't contain commas. |
+| `ADMIN_PASSWORD` | The admin password. **It's `admin` if you don't set it.** Commas and double quotes don't work until [issue #30](https://github.com/Kurrawong/fuseki-container-image/issues/30) is fixed. |
 | `JAVA_OPTS` | Memory for the server, such as `-Xmx4g`. By default it uses half the available memory, up to 4 GB. |
 | `JVM_ARGS` | The same, for [loading files](loader.md). It applies to each file being checked at once. |
 | `ASSEMBLER` | Path, inside the container, to your own [assembler file](#assembler-files). |

@@ -3,7 +3,7 @@
 By default, only `admin` can use the server. Two files let you change that:
 
 - **`shiro.ini`** says who can sign in, and which addresses they can use.
-- **`site.ttl`**, the assembler file, says what each address does. It can also limit datasets, endpoints and graphs to certain people.
+- **`site.ttl`**, the assembler file, says what each address does. It can also limit datasets and endpoints to certain people, and offer only some of a dataset's graphs.
 
 **Both have to allow a request.** The examples below show the parts that matter; each links to the full files. [Settings](../../docs/runtime.md) explains what these files are.
 
@@ -111,7 +111,7 @@ admin = *
 
 You can also name people in `site.ttl`. Use their usernames from `shiro.ini`, not their roles. Shiro still has to let them reach the address first.
 
-**List everyone who needs access, even `admin`.** Nobody gets in automatically.
+**List everyone who needs access, even `admin`.** Nobody gets in automatically. This also works on datasets with a text or spatial index.
 
 For example, Alice and Bob can read, but only Alice can edit:
 
@@ -128,53 +128,56 @@ For example, Alice and Bob can read, but only Alice can edit:
     fuseki:dataset <#database> .
 ```
 
-## Different people see different graphs
+## Everyone sees some graphs, members see them all
 
 [Full example](library/)
 
-Shiro can't tell graphs apart, because they share one address. So **`shiro.ini`** only lets people in:
+A library shares its books and events with everyone, but keeps its other graphs for members. Shiro can't tell graphs apart, so each group gets its own address.
+
+**`site.ttl`** makes two addresses for the same database. `library` has everything. `library-public` has only the graphs you list:
+
+```turtle
+<#everything> a fuseki:Service ;
+    fuseki:name "library" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#database> .
+
+<#public> a fuseki:Service ;
+    fuseki:name "library-public" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#public-graphs> .
+
+<#public-graphs> a ja:RDFDataset ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/books> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/books> ]
+    ] ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/events> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/events> ]
+    ] .
+```
+
+**`shiro.ini`** opens the public address to everyone and the full one to members:
 
 ```ini
-[users]
-admin = choose-a-password, admin
-alice = another-password, member
-bob = a-third-password, member
-
 [roles]
-member = library:access
+member = library:read
 admin = *
 
 [urls]
 /$/ping = anon
-/library/query = authcBasic,perms[library:access]
+/library-public/query = anon
+/library/query = authcBasic,perms[library:read]
 /** = authcBasic,roles[admin]
 ```
 
-**`site.ttl`** then says who sees what. Alice sees two graphs and Bob sees one. Everything else is hidden from them:
+- **New graphs stay private** until you list them. Edits to a listed graph show up straight away.
+- **For more groups,** add an address and a list of graphs for each one.
+- **Text and spatial searches only work at the full address.** To let the public search, give them a separate dataset with its own index.
 
-```turtle
-PREFIX access: <http://jena.apache.org/access#>
-
-<#read> a fuseki:Service ;
-    fuseki:name "library" ;
-    fuseki:allowedUsers "alice", "bob" ;
-    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
-    fuseki:dataset <#filtered> .
-
-<#filtered> a access:AccessControlledDataset ;
-    access:dataset <#database> ;
-    access:registry <#graphs> .
-
-<#graphs> a access:SecurityRegistry ;
-    access:entry ( "alice" <https://example.org/public> <https://example.org/staff> ) ;
-    access:entry ( "bob" <https://example.org/public> ) .
-```
-
-- **This only works for reading.** The full example adds a separate address for editing. Anyone who can use it can change every graph.
-- **We haven't tested it with text or spatial search**, which could show things from hidden graphs.
-- **For very sensitive data,** use a separate dataset instead.
-
-See Jena's [data access control guide](https://jena.apache.org/documentation/fuseki2/fuseki-data-access-control.html) for more.
+> [!WARNING]
+> Jena also has its own graph rules, `access:AccessControlledDataset`. **Don't use them to hide private data.** In our tests on `6.4.0-0` they didn't hide everything, with or without a text or spatial index.
 
 ## Hash the passwords
 
@@ -201,7 +204,7 @@ docker run --rm -it \
   java -cp /opt/fuseki/fuseki-server.jar /HashPassword.java
 ```
 
-Every user in the file needs a hash, and `ADMIN_PASSWORD` won't work with them.
+Every user in the file needs a hash, including `admin`. Put the admin's hash in the file too: **hashes don't work in `ADMIN_PASSWORD` yet**, because it can't contain commas. That's [issue #30](https://github.com/Kurrawong/fuseki-container-image/issues/30).
 
 ## Use your organisation's accounts
 
