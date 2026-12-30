@@ -1,10 +1,19 @@
 # Load RDF files
 
-Use this to load a whole folder of files at once. It makes a **new** read-only dataset called `ds`. To add to a dataset you already have, use **add data** on the web page instead.
+Use this to load a whole folder of files at once into a **new** dataset. To add to a dataset you already have, use **add data** on the web page instead.
+
+**First, choose what kind of dataset you want:**
+
+| You want | What to do |
+| --- | --- |
+| A dataset people only read | Use the [default setup](#load-a-read-only-dataset). It's the quickest way, and the dataset is called `ds`. |
+| To edit the data later, search text or by location, or choose the name | Use [your own assembler file](#load-any-other-dataset). It's a short file that describes your dataset, and we have templates. |
 
 It reads `.ttl`, `.nt`, `.nq`, `.trig` and `.rdf` files, including gzipped ones (`.gz`).
 
-## Load and serve
+## Load a read-only dataset
+
+This uses the default setup, so you don't need an assembler file.
 
 **1. Stop the server** if it's running: `docker stop fuseki`
 
@@ -28,9 +37,39 @@ curl -u admin:admin http://localhost:3030/ds/query \
   --data-urlencode 'query=SELECT * WHERE { ?s ?p ?o } LIMIT 10'
 ```
 
+## Load any other dataset
+
+**Use the same assembler file to load and to serve.** The loader needs it to know where to save the data and which search indexes to build. The server needs it to know what people can do with the dataset.
+
+This example makes a dataset called `books` that you can edit:
+
+**1. Get an assembler file.** Copy [basic-tdb2.ttl](../templates/basic-tdb2.ttl), call it `config.ttl`, and replace every `myds` with `books`. For search, start from [another template](../templates/README.md) instead.
+
+**2. Load your files,** from the folder with `config.ttl` in it:
+
+```sh
+docker run --rm \
+  -v fuseki-books:/fuseki \
+  -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
+  -v /path/to/your/files:/rdf:ro \
+  -e GRAPH=https://example.org/books \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 build
+```
+
+`GRAPH` puts the data in a named graph, because that's where the templates look for it.
+
+**3. Start the server** with the same volume and file. If you already have a container called `fuseki`, remove it first with `docker rm -f fuseki`.
+
+```sh
+docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
+  -v fuseki-books:/fuseki \
+  -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
+  ghcr.io/kurrawong/fuseki:6.4.0-0
+```
+
 ## Load a newer version of your files
 
-Load them into a new volume, by using a name such as `fuseki-data-2` in step 2. Then replace the server with one that uses it:
+Load them into a new volume, by using a name such as `fuseki-data-2` when you load. Then replace the server with one that uses it. If you use your own assembler file, include its line here too.
 
 ```sh
 docker rm -f fuseki
@@ -39,7 +78,7 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
   ghcr.io/kurrawong/fuseki:6.4.0-0
 ```
 
-The old data stays in `fuseki-data` until you delete it.
+The old data stays in `fuseki-data` until you delete it. To do this automatically, see [Reload data automatically](../examples/reload/README.md).
 
 ## If it fails
 
@@ -64,7 +103,7 @@ Add these before the image name, for example `-e BAD_INPUTS=skip`.
 | --- | --- |
 | `BAD_INPUTS=skip` | Skips files with mistakes instead of stopping. The skipped files are listed in `/fuseki/input-rejections-….jsonl`. |
 | `GRAPH=https://example.org/my-graph` | Puts plain triples (such as Turtle) in this named graph. |
-| `ASSEMBLER=/config.ttl` | Uses your own [assembler file](runtime.md#assembler-files). |
+| `ASSEMBLER=/config.ttl` | Uses your own [assembler file](runtime.md#assembler-files). See [Load any other dataset](#load-any-other-dataset). |
 | `THREADS=2` | How many files to check at once. Use fewer if you run out of memory. By default, up to 4. |
 | `USE_XLOADER=true` | Uses a different loader that may suit very large data. |
 | `SKIP_LOAD=true` | Loads nothing, and only rebuilds search indexes and statistics. |
