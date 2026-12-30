@@ -37,6 +37,8 @@ PREFIX text: <http://jena.apache.org/text#>
   geosparql:dataset :text_dataset ;
   geosparql:spatialIndexFile "/fuseki/spatial-myds.index" ;
   geosparql:srsUri <http://www.opengis.net/def/crs/OGC/1.3/CRS84> ;
+  # Disable inference to keep Jena from adding schema triples to user graphs on startup.
+  geosparql:inference false ;
   # Jena's defaults apply to everything else. See
   # https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html
 .

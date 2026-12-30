@@ -27,6 +27,6 @@ To load files first, run the [offline loader](../docs/loader.md) with the same v
 
 ## Before you load data
 
-- **Use named graphs.** The templates set `tdb2:unionDefaultGraph true`, so queries without `GRAPH` see every named graph but not triples stored in the default graph. For Turtle and other triple formats, pass `-e GRAPH=https://example.org/my-graph` to the loader, or remove that setting.
+- **Use named graphs.** The templates set `tdb2:unionDefaultGraph true`, so ordinary triple patterns without `GRAPH` match the union of named graphs, not the stored default graph. An unscoped `text:query` can still return matches from the stored default graph. For Turtle and other triple formats, pass `-e GRAPH=https://example.org/my-graph` to the loader, or remove the `tdb2:unionDefaultGraph` line.
 - **Refresh the spatial index after geometry changes.** The text index follows updates made through the server; the saved spatial index doesn't. See [Refresh the spatial index](../docs/spatial-refresh.md).
 - **Moving from an older `full-text-search.ttl`?** Its Lucene index is in the database directory, so changing `text:directory` alone gives you an empty index. Stop the server, back up the volume, then run the loader's `build` with the new assembler and `-e SKIP_LOAD=true` to index the existing data.

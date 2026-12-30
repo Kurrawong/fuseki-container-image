@@ -23,6 +23,9 @@ check() (
   start() {  # container, volume
     docker run -d --name "$1" --label "$run" -v "$2:/fuseki" -v "$file:/etc/site/config.ttl:ro" \
       -e ASSEMBLER=/etc/site/config.ttl -e ADMIN_PASSWORD=ci-templates -e JAVA_OPTS=-Xmx384m "$image" serve >/dev/null
+    wait_ready "$1"
+  }
+  wait_ready() {
     for ((i=0; i<90; i++)); do
       ! docker exec "$1" curl -fsS --max-time 5 'http://localhost:3030/$/ping' >/dev/null 2>&1 || return 0
       sleep 1
@@ -40,7 +43,10 @@ check() (
   update() {  # container: add a label in a named graph through the live service
     request "$1" http://localhost:3030/myds/update --data-urlencode \
       'update=INSERT DATA { GRAPH <urn:ci:live> { <urn:ci:new> <http://www.w3.org/2000/01/rdf-schema#label> "quokka" } }' >/dev/null
-    ask "$1" 'ASK { <urn:ci:new> ?p "quokka" }' true
+    check_label "$1"
+  }
+  check_label() {
+    ask "$1" 'ASK { <urn:ci:new> <http://www.w3.org/2000/01/rdf-schema#label> "quokka" }' true
     [[ $template != *full-text* ]] || ask "$1" "$text ASK { <urn:ci:new> text:query 'quokka' }" true
   }
 
@@ -64,9 +70,15 @@ check() (
   update "$run-$template"
   docker rm -f "$run-$template" >/dev/null
 
-  start "$run-$template-empty" "$(docker volume create --label "$run")"
-  update "$run-$template-empty"
-  docker rm -f "$run-$template-empty" >/dev/null
+  empty="$run-$template-empty"
+  start "$empty" "$(docker volume create --label "$run")"
+  update "$empty"
+  docker restart "$empty" >/dev/null
+  wait_ready "$empty"
+  check_label "$empty"
+  # GeoSPARQL inference must not populate the user's graph with schema triples.
+  ask "$empty" 'ASK { GRAPH <urn:ci:live> { ?s ?p ?o } } HAVING (COUNT(*) = 1)' true
+  docker rm -f "$empty" >/dev/null
   echo "Template $template passed."
 )
 
