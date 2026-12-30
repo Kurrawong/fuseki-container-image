@@ -26,7 +26,7 @@ The installation below uses the [park catalogue](../rdf/), [query-only service](
       echo "Refusing to replace unit: $unit" >&2; exit 1;
     }
   done
-  image=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+  image=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
   docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
   install -d -m 700 "$site" "$root" "$root/releases" "$root/inputs"
   install -d -m 755 "$root/inputs/initial" # bind-mounted as /rdf for UID 1000

@@ -64,7 +64,7 @@ The normal build already creates the configured spatial index. Only use the low-
 
 ```sh
 docker compose down &&
-  docker run --rm --no-healthcheck -v "$STATE:/fuseki" "${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}" \
+  docker run --rm --no-healthcheck -v "$STATE:/fuseki" "${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}" \
     spatial-index --dataset /fuseki/databases/ds --index /fuseki/check.index \
     --srs http://www.opengis.net/def/crs/OGC/1.3/CRS84
 ```

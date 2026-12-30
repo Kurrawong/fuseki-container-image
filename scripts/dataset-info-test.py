@@ -113,7 +113,7 @@ PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
         self.assertEqual(200, self.get('/$/datasets')[0])
         live = self.info()
         self.assertEqual({'/ds','/other','/external','/memory'}, {r['service'] for r in live['services']})
-        self.assertEqual('6.3.0', live['fuseki_version'])
+        self.assertEqual('6.4.0', live['fuseki_version'])
         def generation_sha():
             return docker('exec', self.name, 'sha256sum', '/fuseki/stores/actual/generation.json')
         before = generation_sha()

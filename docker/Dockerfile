@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-ARG JENA_VERSION=6.3.0
+ARG JENA_VERSION=6.4.0
 ARG JENA_HOME=/opt/jena
 ARG FUSEKI_HOME=/opt/fuseki
 ARG FUSEKI_BASE=/fuseki
@@ -10,8 +10,8 @@ ARG JENA_HOME
 ARG FUSEKI_HOME
 # Maven Central mirrors Apache's binary release archives. Check these pins
 # against the Apache distribution checksums when updating Jena.
-ADD --checksum=sha256:43039ed44b55ecee8010722cb910297b42d5fd321c80642ed47732fe716cae0f https://repo.maven.apache.org/maven2/org/apache/jena/apache-jena/${JENA_VERSION}/apache-jena-${JENA_VERSION}.tar.gz /tmp/jena.tgz
-ADD --checksum=sha256:0348bd6482c56e989c303a12066d519db124cf8bf916c48b5700058265b63173 https://repo.maven.apache.org/maven2/org/apache/jena/apache-jena-fuseki/${JENA_VERSION}/apache-jena-fuseki-${JENA_VERSION}.tar.gz /tmp/fuseki.tgz
+ADD --checksum=sha256:940c007486a5ce085ab197f5b7268c7e55a4d091d7ff106502a5ea05dd5b6f92 https://repo.maven.apache.org/maven2/org/apache/jena/apache-jena/${JENA_VERSION}/apache-jena-${JENA_VERSION}.tar.gz /tmp/jena.tgz
+ADD --checksum=sha256:7841831a77a968f2862b2684cf85c8982309f559040d858ef094b95b334347b5 https://repo.maven.apache.org/maven2/org/apache/jena/apache-jena-fuseki/${JENA_VERSION}/apache-jena-fuseki-${JENA_VERSION}.tar.gz /tmp/fuseki.tgz
 RUN mkdir -p "$JENA_HOME" "$FUSEKI_HOME" && \
     tar -xzf /tmp/jena.tgz --strip-components=1 -C "$JENA_HOME" && \
     tar -xzf /tmp/fuseki.tgz --strip-components=1 -C "$FUSEKI_HOME"

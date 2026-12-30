@@ -1,4 +1,4 @@
-# Build and run 6.3.0-0 locally
+# Build and run 6.4.0-0 locally
 
 Build the **image** if you're testing a change in this checkout or can't use the release tag. This gives you a local Docker tag; it does not publish anything, start Fuseki or load any RDF. If you already have the image you want to deploy, skip the build and [start the server](../README.md#run-the-server) or [load your data](loader.md).
 
@@ -7,7 +7,7 @@ Build the **image** if you're testing a change in this checkout or can't use the
 From the repository root:
 
 ```sh
-export IMAGE=fuseki-local:6.3.0-0
+export IMAGE=fuseki-local:6.4.0-0
 docker build -t "$IMAGE" docker/
 ```
 

@@ -9,7 +9,7 @@ If you want to create and manage datasets in the Admin UI, start just the server
 Use Docker, OpenSSL, a free port 3030 and unused names `fuseki` and `fuseki-data` for this example. Use the release image if available, or set `IMAGE` to a [local build](docs/local-quickstarts.md).
 
 ```sh
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
 ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
 docker volume create fuseki-data
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
@@ -34,4 +34,4 @@ Stop with `docker stop fuseki`; resume with `docker start fuseki`. The volume ke
 | Try a polygon or text-and-location query with known results | [Queensland address sample](docs/geographic-queries.md) |
 | Check spatial results after geometry edits | [Verify and refresh the spatial index](docs/spatial-refresh.md) |
 | Replace a read-only snapshot on a schedule and keep a rollback target | [Single-VM systemd example](examples/systemd/README.md) |
-| Move an existing deployment or test an image change | [6.3.0-0 upgrade guide](docs/releases/6.3.0-0.md) · [Image verification](docs/ci.md) |
+| Move an existing deployment or test an image change | [6.4.0-0 upgrade guide](docs/releases/6.4.0-0.md) · [Image verification](docs/ci.md) |

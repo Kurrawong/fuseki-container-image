@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
-image=${IMAGE:?Set IMAGE to a local build of the 6.3.0-0 image}
+image=${IMAGE:?Set IMAGE to a local build of the 6.4.0-0 image}
 umask 077
 tmp=$(mktemp -d)
 cid=''
