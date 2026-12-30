@@ -1,38 +1,46 @@
 # Kurrawong Fuseki
 
-This image stores RDF and serves SPARQL queries with Apache Jena Fuseki. Use **serve** (the default) to run the HTTP server, or **build** to load RDF files into a new TDB2 database and exit. Loading is a one-off job, not part of every server start.
+A Docker image for running [Apache Jena Fuseki](https://jena.apache.org/documentation/fuseki2/), a database for RDF data that you query with SPARQL. All you need is Docker (or [Podman](docs/podman.md)).
 
-## Run the server
-
-If you want to create and manage datasets in the Admin UI, start just the server. On a fresh volume, expect to sign in and see **no datasets yet**. If you already have RDF files and want a populated query endpoint instead, skip this step and [load them first](docs/loader.md).
-
-Use Docker, OpenSSL, a free port 3030 and unused names `fuseki` and `fuseki-data` for this example. Use the release image if available, or set `IMAGE` to a [local build](docs/local-quickstarts.md).
+## 1. Start the server
 
 ```sh
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
-ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
-docker volume create fuseki-data
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
-  -e ADMIN_PASSWORD -v fuseki-data:/fuseki "$IMAGE"
+  -v fuseki-data:/fuseki \
+  ghcr.io/kurrawong/fuseki:6.4.0-0
 ```
 
-Open <http://localhost:3030/> and sign in as `admin`. To retrieve the generated password in the same shell, use `printf '%s\n' "$ADMIN_PASSWORD"` and save it privately. Only the health check is anonymous. Keep the port local; use HTTPS and review access rules before allowing remote clients.
+Open <http://localhost:3030> and sign in with username `admin` and password `admin`.
 
-Stop with `docker stop fuseki`; resume with `docker start fuseki`. The volume keeps disk datasets and configuration. You do **not** need to run the loader to restart Fuseki.
+**Putting this into production?** Don't use the default password. Add `-e ADMIN_PASSWORD=your-password` to the command, and see [Settings](docs/runtime.md).
 
-## Load your own data
+## 2. Add your data
 
-[Load RDF files and check a known answer](docs/loader.md) for a query-only `/ds/query` service on fresh storage. If you need label search or a saved spatial index, use the [indexed Compose example](examples/README.md) instead. Both workflows build offline, then serve the **same** storage; neither appends to a running database.
+**A few small files:** use the web page. Create a dataset, choosing the persistent (TDB2) type so your data is kept, then use **add data** to upload your files.
 
-## Other workflows, only if you need them
+**Large or many files:** [load a whole folder](docs/loader.md).
 
-| If you need to… | Start here |
+## Stop and start
+
+```sh
+docker stop fuseki
+docker start fuseki
+```
+
+Your data is kept in the `fuseki-data` volume, even if you remove the container.
+
+## More
+
+| I want to… | See |
 | --- | --- |
-| Change how Fuseki finds services, or give callers different rights | [Runtime settings](docs/runtime.md) · [Worked access policies](examples/access/README.md) |
-| Configure a read-write dataset, with or without text and spatial search | [Dataset templates](templates/README.md) |
-| See which inputs produced the running dataset | [Read-only admin provenance view](docs/dataset-info.md) |
-| Diagnose an offline build that failed or appears stalled | [Loader events and diagnostics](docs/loader-logging.md) |
-| Try a polygon or text-and-location query with known results | [Queensland address sample](docs/geographic-queries.md) |
-| Check spatial results after geometry edits | [Verify and refresh the spatial index](docs/spatial-refresh.md) |
-| Replace a read-only snapshot on a schedule and keep a rollback target | [Single-VM systemd example](examples/systemd/README.md) |
-| Move an existing deployment or test an image change | [6.4.0-0 upgrade guide](docs/releases/6.4.0-0.md) · [Image verification](docs/ci.md) |
+| Load a folder of files | [Load RDF files](docs/loader.md) |
+| Search text or by location | [Dataset templates](templates/README.md) |
+| Change the password, memory or time limit | [Settings](docs/runtime.md) |
+| Keep the server running, even after a restart | [Run it with systemd](docs/runtime.md#keep-it-running-with-systemd) |
+| Use Docker Compose | [Compose example](examples/README.md) |
+| Use Podman instead of Docker | [Podman notes](docs/podman.md) |
+| Let other people in | [Access rules](examples/access/README.md) |
+| See how the server is doing, with charts and alerts | [Metrics](docs/metrics.md) |
+| Reload data automatically | [Automatic reloads](examples/reload/README.md) |
+| Upgrade (6.4.0 has important security fixes) | [6.4.0-0 release notes](docs/releases/6.4.0-0.md) |
+| Work on this image | [For maintainers](docs/ci.md) |

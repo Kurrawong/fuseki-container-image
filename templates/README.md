@@ -1,32 +1,86 @@
-# Choose a dataset template
+# Dataset templates
 
-Copy one of these assemblers if you want a persistent, read-write dataset and don't already have a configuration. Each one defines a service called `myds`.
+These are ready-made [assembler files](../docs/runtime.md#assembler-files): they tell Fuseki how to set up a dataset. Use one for a dataset you can edit and search by text or location.
 
-| You need | Template |
+| What you need | Template |
 | --- | --- |
-| Plain SPARQL and updates | [basic-tdb2.ttl](basic-tdb2.ttl) |
-| Search over labels and descriptions | [full-text-search.ttl](full-text-search.ttl) |
-| GeoSPARQL functions and a spatial index | [geosparql.ttl](geosparql.ttl) |
-| Both kinds of search | [geosparql-full-text-search.ttl](geosparql-full-text-search.ttl) |
-
-For replicated datasets using RDF Delta, use the separate [rdf-delta image](https://github.com/Kurrawong/rdf-delta-container-image). This image doesn't include RDF Delta.
+| Query and edit | [basic-tdb2.ttl](basic-tdb2.ttl) |
+| Plus text search | [full-text-search.ttl](full-text-search.ttl) |
+| Plus search by location | [geosparql.ttl](geosparql.ttl) |
+| Plus both | [geosparql-full-text-search.ttl](geosparql-full-text-search.ttl) |
 
 ## Use a template
 
-1. Copy the file to `config.ttl` and replace every `myds` with your dataset name. This changes the service name and the database and index paths together.
-2. Mount the copy outside `/fuseki` and point `ASSEMBLER` at it. With `ADMIN_PASSWORD` exported, start on a new volume:
+**1. Copy a template** and call it `config.ttl`. Replace every `myds` with a name for your dataset.
+
+**2. Start the server** from the folder with `config.ttl` in it. If you already have a container called `fuseki`, remove it first with `docker rm -f fuseki`.
 
 ```sh
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
-  -e ADMIN_PASSWORD -v fuseki-data:/fuseki \
-  -v "$PWD/config.ttl:/etc/site/config.ttl:ro" -e ASSEMBLER=/etc/site/config.ttl \
-  "${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}"
+  -v fuseki-myds:/fuseki \
+  -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
+  ghcr.io/kurrawong/fuseki:6.4.0-0
 ```
 
-To load files first, run the [offline loader](../docs/loader.md) with the same volume, assembler mount and `ASSEMBLER`, then start the server.
+**3. Add your data** on the web page at <http://localhost:3030>.
 
-## Before you load data
+**Put it in a named graph.** With these templates, normal queries only look in named graphs. When you upload a file, fill in the graph name, such as `https://example.org/my-graph`.
 
-- **Use named graphs.** The templates set `tdb2:unionDefaultGraph true`, so ordinary triple patterns without `GRAPH` match the union of named graphs, not the stored default graph. An unscoped `text:query` can still return matches from the stored default graph. For Turtle and other triple formats, pass `-e GRAPH=https://example.org/my-graph` to the loader, or remove the `tdb2:unionDefaultGraph` line.
-- **Refresh the spatial index after geometry changes.** The text index follows updates made through the server; the saved spatial index doesn't. See [Refresh the spatial index](../docs/spatial-refresh.md).
-- **Moving from an older `full-text-search.ttl`?** Its Lucene index is in the database directory, so changing `text:directory` alone gives you an empty index. Stop the server, back up the volume, then run the loader's `build` with the new assembler and `-e SKIP_LOAD=true` to index the existing data.
+To [load a folder](../docs/loader.md) instead, do it before step 2, using the same volume and `config.ttl`:
+
+```sh
+docker run --rm \
+  -v fuseki-myds:/fuseki \
+  -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
+  -v /path/to/your/files:/rdf:ro \
+  -e GRAPH=https://example.org/my-graph \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 build
+```
+
+## Search text
+
+This finds anything with "river" in its `rdfs:label`. The template lists the other properties you can search.
+
+```sparql
+PREFIX text: <http://jena.apache.org/text#>
+SELECT ?thing WHERE { ?thing text:query "river" }
+```
+
+## Search by location
+
+Each place needs a location in your data, written as longitude then latitude:
+
+```turtle
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+<https://example.org/park> geo:hasGeometry <https://example.org/park-location> .
+<https://example.org/park-location> geo:asWKT "POINT(153.0 -27.5)"^^geo:wktLiteral .
+```
+
+This finds places within 20 km of a point. Here it's **latitude then longitude**:
+
+```sparql
+PREFIX spatial: <http://jena.apache.org/spatial#>
+SELECT ?place WHERE { ?place spatial:nearby (-27.5 153.0 20) }
+```
+
+See Jena's [GeoSPARQL guide](https://jena.apache.org/documentation/geosparql/) for more searches.
+
+## Refresh the spatial index
+
+**Location searches don't notice changes to your data** until you rebuild the index. Run this from the folder with `config.ttl` in it:
+
+```sh
+docker stop fuseki
+docker run --rm \
+  -v fuseki-myds:/fuseki \
+  -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
+  -e SKIP_LOAD=true -e TEXT=false \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 build
+docker start fuseki
+```
+
+The text index updates by itself when you change data through the server.
+
+## Moving from an older text template
+
+Copies of `full-text-search.ttl` from before 6.4.0-0 kept the text index in the database's folder. After you switch to the new template, back up and run the command above **without** `-e TEXT=false`, or text searches will find nothing.

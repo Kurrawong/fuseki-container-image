@@ -1,101 +1,167 @@
-# Configure a Fuseki server
+# Settings
 
-If you're configuring a deployment, first decide where its service definitions live. Keep discovery for Admin UI datasets or existing `configuration/` files. Use an explicit assembler when you want **one file** to describe the store for both the offline builder and the server. If you just want a local Admin UI, the [server quickstart](../README.md#run-the-server) is enough. It runs on port 3030; only `/$/ping` is public by default. Set a strong `ADMIN_PASSWORD` and use HTTPS for remote access.
+There are three places to change settings:
 
-| What you have | How to start | What you'll see |
-| --- | --- | --- |
-| A blank base, or datasets managed in the Admin UI | No command and no `ASSEMBLER` | An empty dataset list on a fresh base; existing services under `configuration/` are discovered on restart. |
-| RDF files for one plain TDB2 service | [Run `build` on fresh stock storage](loader.md), then start with the same base and no command | Only the successful build registers `/ds/query` for `/fuseki/databases/ds`. Starting the server alone does not. |
-| A site-defined service or text/spatial index | Mount the **same explicit `ASSEMBLER`** for build and serve, as in the [Compose example](../examples/README.md) | Both processes use the configured store and indexes. `serve` passes the file as `--config`; `DATASET` alone changes only the loader destination. |
+| To change | Use |
+| --- | --- |
+| Password, memory, optional features | [Docker settings](#docker-settings) |
+| Dataset names, where data is kept, what each dataset can do, text and location search, query time limit | An [assembler file](#assembler-files) |
+| Who can sign in, and what they can do | A [Shiro file](#shiro-files) |
 
-**Stop the server before loading or indexing its database offline.** Discovery and an explicit assembler can both supply services: don't duplicate service names. Put server-wide settings in the selected file; a settings-only `config.ttl` doesn't define a dataset.
+## Docker settings
 
-<details><summary>How names and paths resolve</summary>
+Set these when you create the server, with `-e NAME=value` before the image name. To change one later, remove the container with `docker rm -f fuseki` and run the [start command](../README.md#1-start-the-server) again. Your data is safe in its volume.
 
-In discovery mode the server keeps the container working directory (`/` unless you set `-w`), as in 6.2. A plain start on a base initialized by this image also selects `config.ttl`; see [when its timeout takes effect](#server-wide-settings-and-the-query-timeout). With an explicit `ASSEMBLER`, a relative filename starts at `FUSEKI_BASE`. After resolving symlinks, build and serve run in that file's directory. Relative store/index literals and forwarded server arguments therefore resolve there; use absolute paths if you move the assembler.
+| Setting | What it does |
+| --- | --- |
+| `ADMIN_PASSWORD` | The admin password. **It's `admin` if you don't set it.** Commas and double quotes don't work until [issue #30](https://github.com/Kurrawong/fuseki-container-image/issues/30) is fixed. |
+| `JAVA_OPTS` | Memory for the server, such as `-Xmx4g`. By default it uses half the available memory, up to 4 GB. |
+| `JVM_ARGS` | The same, for [loading files](loader.md). It applies to each file being checked at once. |
+| `ASSEMBLER` | Path, inside the container, to your own [assembler file](#assembler-files). |
+| `FUSEKI_DATASET_INFO=true` | Adds an admin page showing [what was loaded into each dataset](loader.md#see-what-was-loaded), and how. Off by default. |
 
-The [default service registration](../docker/loader/default_service.py) writes `configuration/ds.ttl` only for the stock or absent global configuration and an unambiguous local destination. It doesn't overwrite definitions, publish custom stores, or re-register a removed service during maintenance. If it reports `default_service_conflict`, leave existing definitions intact and supply your own assembler.
+## Assembler files
 
-</details>
+An assembler file tells Fuseki which datasets to serve and how to set them up. It's written in Turtle, like RDF data, and usually ends in `.ttl`.
 
-<details><summary>Select a command or configuration file</summary>
+**You may not need one.** When you create a dataset on the web page or [load a folder](loader.md), its setup is saved for you.
 
-The [entrypoint](../docker/entrypoint.sh) treats `serve` as an explicit request to start the server and passes any following arguments to Fuseki. A command that starts with an option (for example `--port=3031`) is treated the same way. If you change the **internal** port or context path, update the healthcheck too: the [image check](../docker/Dockerfile) calls `http://localhost:3030/$/ping`. `build` (alias `load`) runs the [offline loader](loader.md) and exits. `spatial-index --dataset PATH --index FILE [--srs URI]` rebuilds a spatial index on a stopped TDB2 store.
+**The bundled file.** The image comes with one at `/fuseki/config.ttl`. It doesn't set up any datasets. It's there for settings that apply to the whole server, and the only one it sets is the [query time limit](#query-time-limit).
 
-Any other command runs as given, for example `bash`, `riot --validate FILE` or `tdb2.tdbquery`. Such commands get the image's single-JVM `JAVA_OPTS`/`JVM_ARGS` defaults, but they do **not** take the base lock. Don't use them to write to a store that a server or build is using. For compatibility with 6.2 command lines, a leading `/opt/fuseki/entrypoint.sh` (or `entrypoint.sh`) is ignored rather than re-run: `command: /opt/fuseki/entrypoint.sh` still starts the server. `--entrypoint` overrides bypass all of this.
+**Write your own** if you want text or location search, or to choose exactly what a dataset can do. Start from one of these:
 
-| Path | Purpose |
-|---|---|
-| `/fuseki` (`FUSEKI_BASE`) | Writable shared base for configuration, databases and rendered Shiro policy |
-| `/opt/fuseki` (`FUSEKI_HOME`) | Release server, application Shiro policy, `entrypoint.sh`, `build.sh`, `loader/` and `spatial-index` |
-| `/opt/jena` (`JENA_HOME`) | Release command-line tools, also on `PATH` |
-| `/rdf` | Default loader input mount; may be read-only |
+- [Dataset templates](../templates/README.md): editable datasets, with or without search. They also show how to run the server with your file.
+- [Compose example](../examples/config.ttl): a read-only dataset with search.
+- [Access examples](../examples/access/README.md): separate addresses for reading and editing.
 
-Use an absolute `FUSEKI_BASE` writable by UID/GID 1000. Docker copies the image's global `config.ttl` (30-second query timeout) into a fresh named volume. A bind mount hides the image file: discovery-mode startup on a completely empty base, or a successful fresh fallback build there, installs the same settings. Existing settings are never replaced. See [when the file is applied](#server-wide-settings-and-the-query-timeout).
+When you set `ASSEMBLER`, your file is used **instead of** the bundled one. Datasets you created on the web page still work, but don't use the same name twice.
 
-The entrypoint renders `$FUSEKI_HOME/shiro.ini` to `$FUSEKI_BASE/shiro.ini` (0600) and starts Fuseki as PID 1. A derived image can add `$FUSEKI_HOME/configuration/` (service definitions) or `$FUSEKI_HOME/templates/` trees. Each start copies them into the base, replacing files with the same name, as 6.2 did for `configuration/`. If a destination file is read-only (for example, a file you mounted with `:ro`), the entrypoint logs a warning, keeps that file and continues. Fuseki itself still requires a writable `configuration/` directory. Fuseki 6.3 creates admin datasets from its built-in templates, so copied templates don't change how new datasets are created. The compatibility password `admin` is not suitable for production.
+To learn more, see the Jena guides:
 
-The optional [Dataset provenance and status](dataset-info.md) Admin UI extension is disabled by default. Only `FUSEKI_DATASET_INFO=true` adds its module to the **server** classpath; the loader and base volume do not need modification.
+- [Configuring Fuseki](https://jena.apache.org/documentation/fuseki2/fuseki-configuration.html)
+- [What a dataset's addresses can do](https://jena.apache.org/documentation/fuseki2/fuseki-config-endpoint.html)
+- [Text search](https://jena.apache.org/documentation/query/text-query.html) and [location search](https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html)
+- [How assembler files work](https://jena.apache.org/documentation/assembler/assembler-howto.html)
 
-</details>
+## Query time limit
 
-<details><summary>Server-wide settings and the query timeout</summary>
+With the bundled file, queries stop after 30 seconds. To change that, copy the file out of the container:
 
-## Server-wide settings and the query timeout
+```sh
+docker cp fuseki:/fuseki/config.ttl config.ttl
+```
 
-Fuseki reads `config.ttl` only when it is passed as `--config`. The 6.2 image never passed it, so its 30-second `arq:queryTimeout` (or an edited value) **was never applied**. This image keeps that behaviour for existing bases and applies the file only where it can be sure the base is new:
+Change `30000` (it's in milliseconds), then copy it back and restart:
 
-| Base at startup | Plain start (no `ASSEMBLER`, no arguments) |
-|---|---|
-| Fresh named volume (only Docker's copy of `config.ttl`) or empty bind mount (a `lost+found` directory is ignored) | The entrypoint creates `/fuseki/.apply-config-ttl`. From then on, each plain start passes `--config=/fuseki/config.ttl`, including after you edit it. |
-| Existing unmarked 6.2 base (`config.ttl` alongside Fuseki's directories) | No implicit `--config`; the timeout **from this file** does not apply. A startup notice says so. |
-| `build` on a fresh base | Creates the same marker, so the next plain start applies the settings. |
+```sh
+docker cp config.ttl fuseki:/fuseki/config.ttl
+docker restart fuseki
+```
 
-**To apply `config.ttl` on an upgraded base**, create the marker (`touch /fuseki/.apply-config-ttl`, as UID 1000) or start with `serve --config=/fuseki/config.ttl`. Check the file first: 6.2 ignored it, so it may hold stale settings or services that duplicate those in `configuration/`. **To stop applying it**, delete the marker. With `ASSEMBLER`, put server-wide settings in that file instead. In discovery mode, forwarding any Fuseki arguments suppresses the implicit `--config`; pass `--config` or `--timeout` yourself if needed.
+**If you use your own assembler file,** there's no limit unless you add one. The templates don't have one. To add it, replace the `fuseki:Server` line with:
 
-</details>
+```turtle
+PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
+[] a fuseki:Server ;
+  ja:context [ ja:cxtName "arq:queryTimeout" ; ja:cxtValue "30000" ] .
+```
 
-<details><summary>Change passwords or access rules</summary>
+**If you upgraded from 6.2,** the bundled file is ignored until you turn it on:
 
-Keep the stock policy for admin-only access. To admit non-admin readers or writers, choose a [worked policy](../examples/access/README.md) and mount your [Shiro source](../docker/shiro.ini) read-only at `/opt/fuseki/shiro.ini`. The server replaces `/fuseki/shiro.ini` at startup; don't edit that generated file. Only the `ADMIN_PASSWORD` variable is substituted. Use the literal `${ADMIN_PASSWORD}` placeholder for the startup check, which rejects empty passwords, commas, line breaks and leading/trailing whitespace. Recreate the server with the new environment to rotate its password.
+```sh
+docker exec fuseki touch /fuseki/.apply-config-ttl
+docker restart fuseki
+```
 
-</details>
+## Shiro files
 
-<details><summary>Coordinate processes that share storage</summary>
+A Shiro file says who can sign in and which addresses they can use. It's named after [Apache Shiro](https://shiro.apache.org/), the security tool built into Fuseki, and is usually called `shiro.ini`.
 
-## Store ownership
+**You may not need your own.** If you're the only person using the server, just set `ADMIN_PASSWORD`.
 
-Stop the serving container before running `build` or indexing its active database. Serving and `spatial-index` hold a non-blocking exclusive `flock` on the base directory. The loader takes the same lock after parsing runtime options, before inspecting the store, and holds it through receipt publication. **Mount the same base volume** in commands that access the same store. This is not a cross-host distributed lock, nor does it coordinate different bases pointing into a common external store. Never bypass the entrypoint to write to a live store. Separate generation directories/volumes may be built independently. TDB2's own locking remains enabled.
+**The bundled file.** The image comes with [one](../docker/shiro.ini) at `/opt/fuseki/shiro.ini`, so your data is protected from the start. It has one user, `admin`, who can do everything. Nobody else can do anything, except use the health check at `/$/ping`. Its password comes from `ADMIN_PASSWORD`.
 
-</details>
+**Write your own** if you want to add people, let anyone read your data, or let some people read but not edit. Start from one of the [access examples](../examples/access/README.md).
 
-<details><summary>Set CPU, memory or loader concurrency</summary>
+- **Your file replaces the bundled one,** so include an admin user.
+- **`ADMIN_PASSWORD` only works if your file uses it.** Write `admin = ${ADMIN_PASSWORD}, admin` under `[users]`, or put a password there directly.
+- **You don't have to store plain text passwords.** You can [hash them](../examples/access/README.md#hash-the-passwords) or [use your organisation's accounts](../examples/access/README.md#use-your-organisations-accounts).
+- **Don't edit `/fuseki/shiro.ini`.** That's a copy, and it's replaced every time the server starts.
 
-## Resource defaults
+To learn more, see:
 
-Leave sizing automatic for a first run. Set overrides only when the application's memory or CPU budget calls for them; benchmark heap and throughput on your own data. The [sizing script](../docker/runtime-options.sh) measures available CPUs (`nproc`, bounded by the cgroup CPU quota rounded up) and memory (lower of host RAM and the container's finite cgroup limit). The conventional Linux cgroup v2 and v1 container mount layouts are supported. Set Docker CPU and memory limits where possible.
+- [Combining Shiro with rules in the assembler file](../examples/access/README.md#name-people-in-the-assembler-file), for people, endpoints or named graphs
+- [Fuseki security](https://jena.apache.org/documentation/fuseki2/fuseki-security.html)
+- [Users, roles and permissions in Shiro](https://shiro.apache.org/configuration.html)
+- [Rules for addresses in Shiro](https://shiro.apache.org/web.html)
 
-* **Server:** maximum heap is half available RAM, capped at 4 GiB. No fixed initial heap. Active processor count is set from the measured CPU budget.
-* **Loader:** `THREADS` defaults to at most four workers and no more than available CPUs. On small containers it reduces concurrency until each worker has about 256 MiB of heap budget, or just one worker remains. Build JVMs share the CPU budget (rounded up per worker). Each build JVM defaults to half available memory divided by worker count, capped at 4 GiB; this leaves headroom for simultaneous validation JVMs, native memory and mapped files. For larger sequential stages, tune the heap explicitly rather than raising parallelism alone.
-* **Overrides:** `JAVA_OPTS` sets server arguments; it also supplies loader `JVM_ARGS` unless the latter is explicitly set. If `JAVA_OPTS` is unset or empty (the stock image) and `JVM_ARGS` is set, `JVM_ARGS` supplies both. An empty value counts as unset for both variables. `THREADS` accepts 1–256 (decimal, no leading zero). Only `build` reads and validates it; the server and other commands ignore it, so a shared environment file can't stop the server. Options replace (rather than append to) automatic JVM flags. Use space-separated individual flags without shell quoting, expansion, or embedded spaces. E.g. `-e THREADS=2 -e JVM_ARGS='-Xmx768m -XX:ActiveProcessorCount=2'`. Size explicit per-JVM heaps for the number of simultaneous workers. Jena CLI tools, including `tdb2.xloader`, inherit `JVM_ARGS`.
-* **Image build argument:** `docker build --build-arg JAVA_OPTS=...` bakes a default `JAVA_OPTS` into a custom image, as in 6.2. The baked value behaves exactly like `-e JAVA_OPTS=...` on every run, so a non-empty value replaces automatic sizing for the server, and for **every** loader JVM unless `JVM_ARGS` is set. A fixed `-Xms`/`-Xmx` there is multiplied by `THREADS` during builds. Set `JVM_ARGS` (and `THREADS`) for `build` runs, or leave the build argument empty. Precedence in such an image:
+## Keep it running with systemd
 
-  | Run with | Server (`JAVA_OPTS`) | Loader and Jena tools (`JVM_ARGS`) |
-  | --- | --- | --- |
-  | nothing | baked value | baked value |
-  | `-e JVM_ARGS=X` | baked value (`X` does **not** reach the server) | `X` |
-  | `-e JAVA_OPTS=Y` | `Y` | `Y`, or `JVM_ARGS` if also set |
-  | `-e JAVA_OPTS=` (empty) | automatic, or `JVM_ARGS` if set | automatic, or `JVM_ARGS` if set |
-* **Coming from 6.2:** 6.2 ran the server with `-Xmx2048m -Xms2048m` unless you set `JAVA_OPTS`. The automatic heap can be smaller (in a container with less than 4 GiB) or larger (up to 4 GiB), and the heap is no longer preallocated. Native memory and TDB2's memory-mapped files come on top of the heap. To keep the old sizing, set `-e JAVA_OPTS='-Xmx2048m -Xms2048m'` and give the container enough memory for it.
+On a Linux server, systemd can look after Fuseki for you. It starts the server when the computer starts, and brings it back if it crashes.
 
-</details>
+**1. Create the server** with the [start command](../README.md#1-start-the-server), if you haven't already. The service below looks after the container called `fuseki`.
 
-<details><summary>Image contents and spatial indexer provenance</summary>
+**2. Create a file** called `/etc/systemd/system/fuseki.service`:
 
-## Build inputs and spatial tooling
+```ini
+[Unit]
+Description=Fuseki server
+# Wait for Docker to start first.
+Wants=docker.service
+After=docker.service
+# Never give up. Normally, systemd stops trying after a few quick failures.
+StartLimitIntervalSec=0
 
-Build context: `docker/`. The Dockerfile uses the **Apache binary distributions**, not an independently patched Jena build. The 6.4.0 Fuseki release jar includes the GeoSPARQL assembler, Lucene text indexer and Shiro module. Downloaded archives are pinned by SHA-256. When upgrading, verify the new archives against Apache release checksums/signatures before replacing the pins and rerun the Shiro, GeoSPARQL and loader regression tests.
+[Service]
+# Start the container and stay attached to it, so systemd notices if it stops.
+ExecStart=/usr/bin/docker start --attach fuseki
+# Give Fuseki up to a minute to finish what it's doing before stopping it.
+ExecStop=/usr/bin/docker stop -t 60 fuseki
+TimeoutStopSec=90
+# If it stops for any reason, wait 10 seconds and start it again.
+Restart=always
+RestartSec=10
+# Java uses this number to say it was asked to stop. It isn't an error.
+SuccessExitStatus=143
 
-`docker/spatial/SpatialIndexer.java` adapts [Kurrawong/spatial-indexer](https://github.com/Kurrawong/spatial-indexer/tree/20295cd3a5c8d0c7dcc098d027a5cc4965e55a2c) under its included MIT license. It is compiled against the very same Fuseki release jar it uses at runtime, with no independent Jena dependency graph. The indexer uses Jena's rebuild API (not load-or-reuse), selects the dataset's predominant SRS or defaults to CRS84, and accepts an explicit SRS. The output's parent directory must exist and be writable. Its jar in `$FUSEKI_HOME/lib` includes the license.
+[Install]
+# Start when the computer starts.
+WantedBy=multi-user.target
+```
 
-</details>
+**3. Turn it on:**
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now fuseki
+```
+
+From now on, use systemd to stop and start the server. If you use `docker stop`, systemd starts it again after 10 seconds.
+
+| To… | Run |
+| --- | --- |
+| See if it's running | `systemctl status fuseki` |
+| Read its messages | `journalctl -u fuseki` |
+| Stop it | `sudo systemctl stop fuseki` |
+| Start it | `sudo systemctl start fuseki` |
+
+**To change a setting or upgrade,** stop the service and remove the container with `docker rm fuseki`. Run the start command again with your changes, then start the service.
+
+**It can't tell if the server is running but stuck.** `docker ps` shows `unhealthy` if that happens, and `sudo systemctl restart fuseki` restarts it.
+
+To load new data automatically as well, see [Reload data automatically](../examples/reload/README.md). The two work together.
+
+## Let other computers connect
+
+The start command only accepts connections from your own computer. Before you change that, put a web proxy with HTTPS in front of the server, and check your [Shiro file](#shiro-files).
+
+## Other commands
+
+The image also includes Jena's command-line tools. For example, this checks a file for mistakes. No output means it's fine:
+
+```sh
+docker run --rm -v /path/to/your/files:/rdf:ro \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 riot --validate /rdf/my-file.ttl
+```
+
+Don't use these tools on a database while the server is running.

@@ -1,65 +1,265 @@
-# Pick a Fuseki access policy
+# Access rules
 
-Use these examples if you're deploying Fuseki for people who should **not** all be administrators. If only the operator needs access, keep the [stock admin-only policy](../../docs/runtime.md) and skip this setup. Choose **one row**: its Turtle assembler defines which operations exist; its Shiro policy defines who may call them. You'll run a local instance and check both an allowed operation and a denied one before exposing it.
+By default, only `admin` can use the server. Two files let you change that:
 
-| If you're deploying… | Who can do what | Worked example |
-|---|---|---|
-| A private team notebook | Members query, update and replace graphs; only admins manage Fuseki | [Team](team/README.md) |
-| A public catalogue refreshed from files | Anyone queries; **no HTTP write operation** on the published service | [Catalogue](catalogue/README.md) |
-| An editorial pipeline | Analysts query and fetch graphs; publishers can also update; neither can administer | [Editorial](editorial/README.md) |
+- **`shiro.ini`** says who can sign in, and which addresses they can use.
+- **`site.ttl`**, the assembler file, says what each address does. It can also limit datasets and endpoints to certain people, and offer only some of a dataset's graphs.
 
-## 1. Prepare an isolated deployment and accounts
+**Both have to allow a request.** The examples below show the parts that matter; each links to the full files. [Settings](../../docs/runtime.md) explains what these files are.
 
-From `examples/access/` in **Bash** on Linux with local Docker, curl and OpenSSL, set `SITE` to the directory from your chosen row. The example INIs contain **no account passwords**. Generate a private copy with disposable accounts; don't edit or mount a credential-bearing file in the checkout.
+## The whole team can edit
 
-```bash
-SITE=team                      # team | catalogue | editorial
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}  # or your local build
-umask 077
-PRIVATE=$(mktemp -d)           # outside the checkout
-POLICY=$PRIVATE/shiro.ini
-cp "$SITE/shiro.ini" "$POLICY"
-accounts=(admin)
-case $SITE in team) accounts+=(member);; editorial) accounts+=(reader writer);; esac
-for role in "${accounts[@]}"; do
-  pass=$(openssl rand -hex 24)
-  printf '%s = %s, %s\n' "$role" "$pass" "$role" >> "$POLICY"  # final [users] section
-  printf 'machine 127.0.0.1 login %s password %s\n' "$role" "$pass" > "$PRIVATE/$role.netrc"
-done
-unset pass
-chmod 600 "$POLICY"
-if [[ $(id -u) != 1000 ]]; then sudo chown 1000:1000 "$POLICY"; fi
-as() { local user=$1; shift; curl -sS --netrc-file "$PRIVATE/$user.netrc" "$@"; }
+[Full example](team/)
+
+A team shares a dataset called `projects`. **`site.ttl`** gives it an address for reading and one for editing:
+
+```turtle
+<#projects> a fuseki:Service ;
+    fuseki:name "projects" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:endpoint [ fuseki:operation fuseki:update ; fuseki:name "update" ] ;
+    fuseki:dataset <#store> .
 ```
 
-`as reader …`, for instance, runs curl with only the reader's credentials. Use these netrc files **only** with this loopback instance. In a real deployment provision individual accounts via your secret manager/realm rather than distributing a shared role login. [Credential handling and rotation](reference.md#credentials-and-rotation).
+**`shiro.ini`** lets members use both:
 
-## 2. Start the chosen service on a random loopback port
+```ini
+[users]
+admin = choose-a-password, admin
+sam = another-password, member
 
-Use the same shell. Start with an independent persistent volume; don't reuse one with older services or admin registrations.
+[roles]
+member = can-read, can-edit
+admin = *
 
-```bash
-STATE=$(docker volume create)
-mounts=(-v "$STATE:/fuseki" -v "$PWD/$SITE/site.ttl:/site.ttl:ro" -e ASSEMBLER=/site.ttl)
-start_site() {
-  if [[ $SITE == catalogue ]]; then
-    # Only against a fresh volume. Never start the server after a failed build.
-    docker run --rm --no-healthcheck "${mounts[@]}" -v "$PWD/../rdf:/rdf:ro" "$IMAGE" build || return 1
-  fi
-  ID=$(docker run -d "${mounts[@]}" -v "$POLICY:/opt/fuseki/shiro.ini:ro" \
-    -p 127.0.0.1::3030 "$IMAGE") || return 1
-  BASE=http://$(docker port "$ID" 3030/tcp)
-  curl --retry 30 --retry-delay 1 --retry-all-errors -fsS "$BASE/\$/ping"
-}
-start_site
+[urls]
+/$/ping = anon
+/projects/query = authcBasic,perms[can-read]
+/projects/update = authcBasic,perms[can-edit]
+/** = authcBasic,roles[admin]
 ```
 
-## 3. Verify the access boundary
+- **`[users]`** lists people as `name = password, role`.
+- **`[roles]`** gives each role its permissions. Here, `member` can read and edit. **You can call permissions anything.** They don't have to match the dataset's name. `*` means everything.
+- **`[urls]`** says which permission each address needs. This is what connects a permission to a dataset. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
 
-Follow the checks for your chosen service: [team](team/README.md), [catalogue](catalogue/README.md) or [editorial](editorial/README.md). A public ping is not proof that a member can query, or that an anonymous client cannot write.
+## Some people edit, others only read
 
-Stop with `docker stop "$ID"`. After `docker start "$ID"`, refresh `BASE=http://$(docker port "$ID" 3030/tcp)`; **don't** rebuild the catalogue. To discard a throwaway deployment, remove the stopped container with `docker rm "$ID"` first. Only then, if you no longer need the data or credentials, remove that volume and private directory (`docker volume rm "$STATE"` and `rm -rf "${PRIVATE:?}"`).
+[Full example](editorial/)
 
-**Before exposing anything:** put HTTPS and a path/method allowlist at the proxy, keep port 3030 unreachable directly, and separate management traffic. [Configuration, access boundaries and official references](reference.md).
+Writers publish to a dataset called `articles`, and everyone else reads it. `site.ttl` is the same as above, with the name `articles`. **`shiro.ini`** splits the permissions between two roles:
 
-**Optional maintainer check — verify all three locally:** `IMAGE=my-local-6.4.0-build ./smoke.sh` (Bash, Docker, curl, jq, OpenSSL). Uses temporary volumes, random loopback ports and real RDF reads/writes; enables the optional dataset-info route to check its policy too.
+```ini
+[roles]
+reader = can-read
+writer = can-read, can-edit
+admin = *
+
+[urls]
+/$/ping = anon
+/articles/query = authcBasic,perms[can-read]
+/articles/update = authcBasic,perms[can-edit]
+/** = authcBasic,roles[admin]
+```
+
+## Different permissions on different datasets
+
+[Full example](multiple-datasets/)
+
+One server has both `projects` and `articles`. Researchers can edit projects and read articles. Editors can edit articles, but can't see projects.
+
+**`site.ttl`** has a service like the one above for each dataset. **`shiro.ini`** uses separate permissions for each one:
+
+```ini
+[roles]
+researcher = read-research, edit-research, read-news
+editor = read-news, edit-news
+admin = *
+
+[urls]
+/$/ping = anon
+/projects/query = authcBasic,perms[read-research]
+/projects/update = authcBasic,perms[edit-research]
+/articles/query = authcBasic,perms[read-news]
+/articles/update = authcBasic,perms[edit-news]
+/** = authcBasic,roles[admin]
+```
+
+## Anyone can read, nobody can edit
+
+[Full example](catalogue/)
+
+**`site.ttl`** only has an address for reading:
+
+```turtle
+<#catalogue> a fuseki:Service ;
+    fuseki:name "catalogue" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#store> .
+```
+
+**`shiro.ini`** opens it to everyone. `anon` means no password:
+
+```ini
+[urls]
+/$/ping = anon
+/catalogue/query = anon
+/** = authcBasic,roles[admin]
+```
+
+## Name people in the assembler file
+
+You can also name people in `site.ttl`. Use their usernames from `shiro.ini`, not their roles. Shiro still has to let them reach the address first.
+
+**List everyone who needs access, even `admin`.** Nobody gets in automatically. This also works on datasets with a text or spatial index.
+
+For example, Alice and Bob can read, but only Alice can edit:
+
+```turtle
+<#service> a fuseki:Service ;
+    fuseki:name "library" ;
+    fuseki:allowedUsers "alice", "bob" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:endpoint [
+        fuseki:operation fuseki:update ;
+        fuseki:name "update" ;
+        fuseki:allowedUsers "alice"
+    ] ;
+    fuseki:dataset <#database> .
+```
+
+## Everyone sees some graphs, members see them all
+
+[Full example](library/)
+
+A library shares its books and events with everyone, but keeps its other graphs for members. Shiro can't tell graphs apart, so each group gets its own address.
+
+**`site.ttl`** makes two addresses for the same database. `library` has everything. `library-public` has only the graphs you list:
+
+```turtle
+<#everything> a fuseki:Service ;
+    fuseki:name "library" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#database> .
+
+<#public> a fuseki:Service ;
+    fuseki:name "library-public" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#public-graphs> .
+
+<#public-graphs> a ja:RDFDataset ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/books> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/books> ]
+    ] ;
+    ja:namedGraph [
+        ja:graphName <https://example.org/events> ;
+        ja:graph [ a tdb2:GraphTDB2 ; tdb2:dataset <#database> ; tdb2:graphName <https://example.org/events> ]
+    ] .
+```
+
+**`shiro.ini`** opens the public address to everyone and the full one to members:
+
+```ini
+[roles]
+member = can-read
+admin = *
+
+[urls]
+/$/ping = anon
+/library-public/query = anon
+/library/query = authcBasic,perms[can-read]
+/** = authcBasic,roles[admin]
+```
+
+- **New graphs stay private** until you list them. Edits to a listed graph show up straight away.
+- **For more groups,** add an address and a list of graphs for each one.
+- **Text and spatial searches only work at the full address.** To let the public search, give them a separate dataset with its own index.
+
+> [!WARNING]
+> Jena also has its own graph rules, `access:AccessControlledDataset`. **Don't use them to hide private data.** In our tests on `6.4.0-0` they didn't hide everything, with or without a text or spatial index.
+
+## Hash the passwords
+
+The examples use plain text passwords. On a real server, store hashes instead, so the file doesn't show the passwords.
+
+In `shiro.ini`, use `PasswordMatcher` and put each hash in quotes:
+
+```ini
+[main]
+ssl.enabled = false
+passwordMatcher = org.apache.shiro.authc.credential.PasswordMatcher
+iniRealm.credentialsMatcher = $passwordMatcher
+
+[users]
+sam = "$shiro2$argon2id$v=19$t=1,m=65536,p=4$+33hrtWwnhcMXGsGQPzmRQ$cSYIE9Kx55yLztSNxZ1kx/hM3zIyjkWrI4wVFbBgn+w", member
+```
+
+To make a hash, run this from the top folder of this repository and type the password when asked:
+
+```sh
+docker run --rm -it \
+  -v "$PWD/examples/access/HashPassword.java:/HashPassword.java:ro" \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 \
+  java -cp /opt/fuseki/fuseki-server.jar /HashPassword.java
+```
+
+Every user in the file needs a hash, including `admin`. Put the admin's hash in the file too: **hashes don't work in `ADMIN_PASSWORD` yet**, because it can't contain commas. That's [issue #30](https://github.com/Kurrawong/fuseki-container-image/issues/30).
+
+## Use your organisation's accounts
+
+If you have more than a few people, you may not want to keep passwords in a file at all.
+
+| Option | Good for | What to know |
+| --- | --- | --- |
+| Active Directory | Organisations using Microsoft accounts on their own servers | Shiro can check passwords and turn AD groups into roles, such as `member`. See [ActiveDirectoryRealm](https://shiro.apache.org/static/current/apidocs/org/apache/shiro/realm/activedirectory/ActiveDirectoryRealm.html). |
+| LDAP | Other company directories | Shiro can check passwords, but **doesn't get roles from LDAP by itself**. The rules in these examples need roles, so you'd have to add some Java code. See [DefaultLdapRealm](https://shiro.apache.org/static/current/apidocs/org/apache/shiro/realm/ldap/DefaultLdapRealm.html). |
+| Sign-in proxy | Single sign-on, such as Microsoft Entra ID, Google or Okta | A proxy handles signing in before anyone reaches Fuseki. Fuseki doesn't know who each person is, so the proxy has to decide who can reach which addresses. |
+
+Active Directory and LDAP support is already in the image. You set it up under `[main]` in `shiro.ini`. Shiro calls each source of users a "realm"; see its [realms guide](https://shiro.apache.org/realm.html). Use an encrypted `ldaps://` connection.
+
+We don't have a tested example for these yet.
+
+## Before you go public
+
+- Use HTTPS, and don't expose port 3030 directly.
+- Keep `shiro.ini` private and out of Git.
+- Sign in as each person and check what they **can't** do.
+
+<details>
+<summary>Run one of the examples</summary>
+
+**1. Copy an example.** This uses `team`:
+
+```sh
+cp -r examples/access/team my-site
+```
+
+**2. Add people** at the end of `my-site/shiro.ini`:
+
+```ini
+admin = choose-a-password, admin
+sam = another-password, member
+```
+
+**3. Start the server.** If you already have a container called `fuseki`, remove it first with `docker rm -f fuseki`.
+
+```sh
+docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
+  -v fuseki-team:/fuseki \
+  -v "$PWD/my-site/site.ttl:/site.ttl:ro" -e ASSEMBLER=/site.ttl \
+  -v "$PWD/my-site/shiro.ini:/opt/fuseki/shiro.ini:ro" \
+  ghcr.io/kurrawong/fuseki:6.4.0-0
+```
+
+**4. Try it:**
+
+```sh
+curl -u sam:another-password "http://localhost:3030/projects/query?query=ASK%7B%7D"
+```
+
+To use your own dataset name, replace every `projects` in both files.
+
+To [load files](../../docs/loader.md) first, use the same volume and set `DATASET` to the `tdb2:location` in `site.ttl`, such as `-e DATASET=/fuseki/databases/projects`.
+
+</details>

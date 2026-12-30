@@ -1,0 +1,38 @@
+# Problems worth telling someone about. Change the numbers to suit your server.
+# "for" is how long the problem must last, so a brief blip doesn't set it off.
+groups:
+  - name: fuseki
+    rules:
+      - alert: FusekiDown
+        # "up" is 1 when Prometheus can collect the metrics, and 0 when it can't.
+        expr: up{job="fuseki"} == 0
+        for: 2m
+        annotations:
+          summary: Fuseki isn't answering, or the monitoring password is wrong.
+
+      - alert: FusekiManyFailedRequests
+        # More than 1 in 10 requests failed, out of at least 20 in 5 minutes.
+        expr: >
+          sum by (instance, dataset) (increase(fuseki_requests_bad[5m]))
+          / (sum by (instance, dataset) (increase(fuseki_requests[5m])) > 20)
+          > 0.1
+        for: 5m
+        annotations:
+          summary: Many requests to {{ $labels.dataset }} are failing.
+
+      - alert: FusekiLowMemory
+        # Still over 90% full after Java has cleared out what it doesn't need.
+        expr: >
+          sum by (instance) (jvm_memory_used_after_last_gc_bytes{area="heap"})
+          / sum by (instance) (jvm_memory_max_bytes{area="heap"} > 0)
+          > 0.9
+        for: 10m
+        annotations:
+          summary: Fuseki is running out of memory.
+
+      - alert: FusekiLowDisk
+        # This is the disk Docker uses. It doesn't cover data kept on another disk.
+        expr: disk_free_bytes{job="fuseki"} / disk_total_bytes{job="fuseki"} < 0.1
+        for: 10m
+        annotations:
+          summary: The disk Fuseki runs from is over 90% full.

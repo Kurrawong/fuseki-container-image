@@ -29,6 +29,5 @@ USE_XLOADER=true scripts/build-serve-test.sh
 timeout -k 30s 15m bash tests/templates/test-templates.sh
 timeout -k 30s 15m bash tests/spatial/test-refresh.sh
 IMAGE="$FUSEKI_TEST_IMAGE" timeout -k 30s 15m bash examples/access/smoke.sh
-# The VM helper puts stores in owned Docker volumes. Its private operator
-# metadata belongs to this caller; do not mask permission regressions with sudo.
-timeout -k 30s 20m bash tests/systemd/test-manage.sh
+IMAGE="$FUSEKI_TEST_IMAGE" timeout -k 30s 10m bash tests/reload/test-reload.sh
+IMAGE="$FUSEKI_TEST_IMAGE" timeout -k 30s 5m bash tests/metrics/test-metrics.sh

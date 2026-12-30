@@ -1,0 +1,19 @@
+global:
+  # How often to collect metrics, and how often to check the alerts.
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: fuseki
+    # The address of the metrics page.
+    metrics_path: /$/metrics
+    static_configs:
+      # The server's name and port. In Docker Compose, that's the service name.
+      - targets: ["fuseki:3030"]
+    # The monitoring user from shiro.ini.
+    basic_auth:
+      username: metrics
+      password: change-this-password

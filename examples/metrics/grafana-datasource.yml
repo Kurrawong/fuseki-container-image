@@ -1,0 +1,11 @@
+# Tells Grafana where to find Prometheus.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    # How often Prometheus collects metrics. This must match prometheus.yml.
+    jsonData:
+      timeInterval: 15s
