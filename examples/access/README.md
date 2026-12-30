@@ -29,25 +29,25 @@ admin = choose-a-password, admin
 sam = another-password, member
 
 [roles]
-member = team:work
+member = team:read, team:write
 admin = *
 
 [urls]
 /$/ping = anon
-/team/query = authcBasic,perms[team:work]
-/team/update = authcBasic,perms[team:work]
+/team/query = authcBasic,perms[team:read]
+/team/update = authcBasic,perms[team:write]
 /** = authcBasic,roles[admin]
 ```
 
 - **`[users]`** lists people as `name = password, role`.
-- **`[roles]`** says what each role is allowed to do. `team:work` is just a name we chose.
-- **`[urls]`** says what each address needs. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
+- **`[roles]`** gives each role its permissions. Here, `member` can read and write. `team:read` and `team:write` are just names we chose, and `*` means everything.
+- **`[urls]`** says which permission each address needs. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
 
 ## Some people edit, others only read
 
 [Full example](editorial/)
 
-`site.ttl` is the same as above, with the name `editorial`. **`shiro.ini`** has two roles instead of one:
+`site.ttl` is the same as above, with the name `editorial`. **`shiro.ini`** splits the permissions between two roles:
 
 ```ini
 [roles]
