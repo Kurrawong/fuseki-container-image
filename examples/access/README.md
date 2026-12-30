@@ -11,11 +11,11 @@ By default, only `admin` can use the server. Two files let you change that:
 
 [Full example](team/)
 
-**`site.ttl`** gives the dataset an address for reading and one for editing:
+A team shares a dataset called `projects`. **`site.ttl`** gives it an address for reading and one for editing:
 
 ```turtle
-<#team> a fuseki:Service ;
-    fuseki:name "team" ;
+<#projects> a fuseki:Service ;
+    fuseki:name "projects" ;
     fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
     fuseki:endpoint [ fuseki:operation fuseki:update ; fuseki:name "update" ] ;
     fuseki:dataset <#store> .
@@ -29,36 +29,59 @@ admin = choose-a-password, admin
 sam = another-password, member
 
 [roles]
-member = team:read, team:write
+member = projects:read, projects:write
 admin = *
 
 [urls]
 /$/ping = anon
-/team/query = authcBasic,perms[team:read]
-/team/update = authcBasic,perms[team:write]
+/projects/query = authcBasic,perms[projects:read]
+/projects/update = authcBasic,perms[projects:write]
 /** = authcBasic,roles[admin]
 ```
 
 - **`[users]`** lists people as `name = password, role`.
-- **`[roles]`** gives each role its permissions. Here, `member` can read and write. `team:read` and `team:write` are just names we chose, and `*` means everything.
+- **`[roles]`** gives each role its permissions. Here, `member` can read and write. `projects:read` and `projects:write` are just names we chose, and `*` means everything.
 - **`[urls]`** says which permission each address needs. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
 
 ## Some people edit, others only read
 
 [Full example](editorial/)
 
-`site.ttl` is the same as above, with the name `editorial`. **`shiro.ini`** splits the permissions between two roles:
+Writers publish to a dataset called `articles`, and everyone else reads it. `site.ttl` is the same as above, with the name `articles`. **`shiro.ini`** splits the permissions between two roles:
 
 ```ini
 [roles]
-reader = editorial:read
-writer = editorial:read, editorial:write
+reader = articles:read
+writer = articles:read, articles:write
 admin = *
 
 [urls]
 /$/ping = anon
-/editorial/query = authcBasic,perms[editorial:read]
-/editorial/update = authcBasic,perms[editorial:write]
+/articles/query = authcBasic,perms[articles:read]
+/articles/update = authcBasic,perms[articles:write]
+/** = authcBasic,roles[admin]
+```
+
+## Different permissions on different datasets
+
+[Full example](multiple-datasets/)
+
+One server has both `projects` and `articles`. Researchers can edit projects and read articles. Editors can edit articles, but can't see projects.
+
+**`site.ttl`** has a service like the one above for each dataset. **`shiro.ini`** gives each dataset its own permissions:
+
+```ini
+[roles]
+researcher = projects:read, projects:write, articles:read
+editor = articles:read, articles:write
+admin = *
+
+[urls]
+/$/ping = anon
+/projects/query = authcBasic,perms[projects:read]
+/projects/update = authcBasic,perms[projects:write]
+/articles/query = authcBasic,perms[articles:read]
+/articles/update = authcBasic,perms[articles:write]
 /** = authcBasic,roles[admin]
 ```
 
@@ -84,15 +107,13 @@ admin = *
 /** = authcBasic,roles[admin]
 ```
 
-## Control access in the assembler file
+## Name people in the assembler file
 
 You can also name people in `site.ttl`. Use their usernames from `shiro.ini`, not their roles. Shiro still has to let them reach the address first.
 
 **List everyone who needs access, even `admin`.** Nobody gets in automatically.
 
-### A dataset or an endpoint
-
-Alice and Bob can read. Only Alice can edit:
+For example, Alice and Bob can read, but only Alice can edit:
 
 ```turtle
 <#service> a fuseki:Service ;
@@ -107,11 +128,29 @@ Alice and Bob can read. Only Alice can edit:
     fuseki:dataset <#database> .
 ```
 
-### Named graphs
+## Different people see different graphs
 
 [Full example](library/)
 
-Alice sees two graphs and Bob sees one. Everything else is hidden from them:
+Shiro can't tell graphs apart, because they share one address. So **`shiro.ini`** only lets people in:
+
+```ini
+[users]
+admin = choose-a-password, admin
+alice = another-password, member
+bob = a-third-password, member
+
+[roles]
+member = library:access
+admin = *
+
+[urls]
+/$/ping = anon
+/library/query = authcBasic,perms[library:access]
+/** = authcBasic,roles[admin]
+```
+
+**`site.ttl`** then says who sees what. Alice sees two graphs and Bob sees one. Everything else is hidden from them:
 
 ```turtle
 PREFIX access: <http://jena.apache.org/access#>
@@ -213,11 +252,11 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
 **4. Try it:**
 
 ```sh
-curl -u sam:another-password "http://localhost:3030/team/query?query=ASK%7B%7D"
+curl -u sam:another-password "http://localhost:3030/projects/query?query=ASK%7B%7D"
 ```
 
-To use your own dataset name, replace every `team` in both files.
+To use your own dataset name, replace every `projects` in both files.
 
-To [load files](../../docs/loader.md) first, use the same volume and set `DATASET` to the `tdb2:location` in `site.ttl`, such as `-e DATASET=/fuseki/databases/team`.
+To [load files](../../docs/loader.md) first, use the same volume and set `DATASET` to the `tdb2:location` in `site.ttl`, such as `-e DATASET=/fuseki/databases/projects`.
 
 </details>

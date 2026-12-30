@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Run only against disposable instances of the checked-out examples.
+# Tests every example, or just the ones named: smoke.sh team library
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$PWD
@@ -28,7 +29,7 @@ request() {
 }
 ask() {
   local who=$1 pattern=$2 want=$3
-  request 200 "$who" "/$site/query" -G --data-urlencode "query=ASK { $pattern }" -H 'Accept: application/sparql-results+json'
+  request 200 "$who" "/$ds/query" -G --data-urlencode "query=ASK { $pattern }" -H 'Accept: application/sparql-results+json'
   jq -e ".boolean == $want" "$tmp/body" >/dev/null || { echo "Unexpected ASK result: $pattern ($who)" >&2; exit 1; }
 }
 triple='<https://example.org/test> <https://example.org/p> "marker" .'
@@ -38,22 +39,26 @@ rdf=(-H 'Content-Type: text/turtle' --data "$triple")
 # Use normal client requests on the service root, named endpoints and a directly named graph.
 other_routes() {
   local who=$1 denied=$2 path
-  for path in "/$site" "/$site/"; do
+  for path in "/$ds" "/$ds/"; do
     request "$denied" "$who" "$path" "${update[@]}"
     request "$denied" "$who" "$path?default" -X PUT "${rdf[@]}"
     request "$denied" "$who" "$path" -X PUT -H 'Content-Type: application/trig' --data "<$graph> { $triple }"
   done
-  request "$denied" "$who" "/$site/edition" -X PUT "${rdf[@]}"
-  request "$denied" "$who" "/$site/upload" -F "file=@$root/../rdf/park.ttl;type=text/turtle"
+  request "$denied" "$who" "/$ds/edition" -X PUT "${rdf[@]}"
+  request "$denied" "$who" "/$ds/upload" -F "file=@$root/../rdf/park.ttl;type=text/turtle"
   for path in '/' '/ds/query' '/$/server' '/$/datasets' '/$/datasets/' '/$/dataset-info'; do
     request "$denied" "$who" "$path"
   done
 }
 
 declare -A secret
-for site in team catalogue editorial library; do
+sites=("$@")
+if ((${#sites[@]} == 0)); then sites=(team catalogue editorial multiple-datasets library); fi
+for site in "${sites[@]}"; do
+  # The dataset's name, where it differs from the example's folder.
+  case $site in team|multiple-datasets) ds=projects;; editorial) ds=articles;; *) ds=$site;; esac
   accounts=(admin)
-  case $site in team) accounts+=(member);; editorial) accounts+=(reader writer);; library) accounts+=(alice bob carol);; esac
+  case $site in team) accounts+=(member);; editorial) accounts+=(reader writer);; multiple-datasets) accounts+=(researcher editor);; library) accounts+=(alice bob carol);; esac
   policy=$tmp/$site.ini
   cp "$site/shiro.ini" "$policy"
   for who in "${accounts[@]}"; do
@@ -87,8 +92,8 @@ for site in team catalogue editorial library; do
   request 200 anon '/$/ping'
   request 401 anon '/$/datasets' -u 'admin:not-the-provisioned-password'
   request 200 admin '/$/datasets'
-  names="/$site"
-  if [[ $site == library ]]; then names='/library /library-edit'; fi
+  names="/$ds"
+  case $site in library) names='/library /library-edit';; multiple-datasets) names='/articles /projects';; esac
   jq -e --arg names "$names" '[.datasets[]."ds.name"] | sort == ($names | split(" "))' "$tmp/body" >/dev/null
   request 200 admin '/$/dataset-info' -H 'Accept: application/json'
   other_routes anon 401
@@ -111,6 +116,23 @@ for site in team catalogue editorial library; do
     ask anon "$triple" false
     ask anon "GRAPH <$graph> { $triple }" false
     ask anon 'GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" }' true
+  elif [[ $site == multiple-datasets ]]; then
+    for who in researcher editor; do other_routes "$who" 403; done
+    for name in projects articles; do
+      request 401 anon "/$name/query" -G --data-urlencode 'query=ASK {}'
+      request 401 anon "/$name/update" "${update[@]}"
+    done
+    request 403 editor '/projects/query' -G --data-urlencode 'query=ASK {}'
+    request 403 editor '/projects/update' "${update[@]}"
+    request 403 researcher '/articles/update' "${update[@]}"
+    # An edit to one dataset must not appear in the other.
+    request '200 204' researcher '/projects/update' "${update[@]}"
+    ask researcher "$triple" true
+    ds=articles
+    ask researcher "$triple" false
+    request '200 204' editor '/articles/update' "${update[@]}"
+    ask researcher "$triple" true
+    ask editor "$triple" true
   elif [[ $site == library ]]; then
     # Shiro admits every member; the assembler's lists decide who gets further.
     edit=(-H 'Content-Type: application/sparql-update' --data 'INSERT DATA { GRAPH <https://example.org/public> { <https://example.org/a> <https://example.org/p> "added" } }')
@@ -139,29 +161,29 @@ for site in team catalogue editorial library; do
     if [[ $site == editorial ]]; then
       read_as=reader; write_as=writer
       for who in reader writer; do other_routes "$who" 403; done
-      request 403 reader '/editorial/update' "${update[@]}"
-      request 403 reader '/editorial/update/' "${update[@]}"
-      request 403 reader '/editorial/data?default' -X PUT "${rdf[@]}"
-      request 405 reader '/editorial/graphs?default' -X PUT "${rdf[@]}"
-      request 415 reader '/editorial/query' "${update[@]}"
-      request '403 404 405 415' reader '/editorial/query/' "${update[@]}"
-      request '403 404 405' reader '/editorial/graphs/?default' -X PUT "${rdf[@]}"
+      request 403 reader '/articles/update' "${update[@]}"
+      request 403 reader '/articles/update/' "${update[@]}"
+      request 403 reader '/articles/data?default' -X PUT "${rdf[@]}"
+      request 405 reader '/articles/graphs?default' -X PUT "${rdf[@]}"
+      request 415 reader '/articles/query' "${update[@]}"
+      request '403 404 405 415' reader '/articles/query/' "${update[@]}"
+      request '403 404 405' reader '/articles/graphs/?default' -X PUT "${rdf[@]}"
       ask writer "$triple" false
     else
       other_routes member 403
     fi
-    request 401 anon "/$site/query" -G --data-urlencode 'query=ASK {}'
-    request 401 anon "/$site/update" "${update[@]}"
-    request 401 anon "/$site/data?default" -X PUT "${rdf[@]}"
+    request 401 anon "/$ds/query" -G --data-urlencode 'query=ASK {}'
+    request 401 anon "/$ds/update" "${update[@]}"
+    request 401 anon "/$ds/data?default" -X PUT "${rdf[@]}"
     ask "$read_as" "$triple" false
-    request '200 204' "$write_as" "/$site/update" "${update[@]}"
+    request '200 204' "$write_as" "/$ds/update" "${update[@]}"
     ask "$read_as" "$triple" true
-    request '200 201 204' "$write_as" "/$site/data?graph=$graph" -X PUT "${rdf[@]}"
+    request '200 201 204' "$write_as" "/$ds/data?graph=$graph" -X PUT "${rdf[@]}"
     ask "$read_as" "GRAPH <$graph> { $triple }" true
     gp=data; if [[ $site == editorial ]]; then gp=graphs; fi
-    request 200 "$read_as" "/$site/$gp?graph=$graph" -H 'Accept: text/turtle'
+    request 200 "$read_as" "/$ds/$gp?graph=$graph" -H 'Accept: text/turtle'
     grep -q 'marker' "$tmp/body"
-    request '200 204' admin "/$site/data?graph=$graph" -X DELETE
+    request '200 204' admin "/$ds/data?graph=$graph" -X DELETE
     ask "$read_as" "GRAPH <$graph> { $triple }" false
   fi
   clean_instance
