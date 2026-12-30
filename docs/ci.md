@@ -11,7 +11,7 @@ docker build -t fuseki-ci:local docker/
 FUSEKI_TEST_IMAGE=fuseki-ci:local scripts/verify-image.sh
 ```
 
-The [verifier](../scripts/verify-image.sh) resolves the tag to a local image ID and checks Compose started that image. Expect exit zero only after loader and dataset-info tests, blank/default-built server startup, authentication and Shiro checks, GeoSPARQL after restart, and queries over data loaded with both `tdbloader` and `xloader`. It also checks the three access policies, spatial refresh, and VM promotion/rollback. These tests use disposable stores. The VM helper test uses real Docker volumes and a `systemctl` stand-in, **not** installed host units. The verifier does not run Trivy.
+The [verifier](../scripts/verify-image.sh) resolves the tag to a local image ID and checks Compose started that image. Expect exit zero only after loader and dataset-info tests, blank/default-built server startup, authentication and Shiro checks, GeoSPARQL after restart, and queries over data loaded with both `tdbloader` and `xloader`. It also checks every [dataset template](../templates/README.md), the three access policies, spatial refresh, and VM promotion/rollback. These tests use disposable stores. The VM helper test uses real Docker volumes and a `systemctl` stand-in, **not** installed host units. The verifier does not run Trivy.
 
 **Documentation-only edits:** From the same directory, run `python3 tests/docs/check_guides.py` (Git, Pandoc, Bash and sh). It checks local Markdown links/anchors and shell-block **syntax**; it doesn't execute examples or check external sites. Exercise changed commands against a disposable instance too.
 

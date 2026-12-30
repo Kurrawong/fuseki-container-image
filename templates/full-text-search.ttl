@@ -40,7 +40,8 @@ PREFIX text: <http://jena.apache.org/text#>
 .
 
 <#indexLucene> a text:TextIndexLucene ;
-  text:directory "/fuseki/databases/myds" ;
+  # Keep the Lucene index out of the TDB2 directory; `build` rejects a shared one.
+  text:directory "/fuseki/lucene-myds" ;
   text:entityMap <#entMap> ;
   text:storeValues true ;
   text:analyzer [ a text:StandardAnalyzer ] ;

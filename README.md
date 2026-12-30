@@ -29,6 +29,7 @@ Stop with `docker stop fuseki`; resume with `docker start fuseki`. The volume ke
 | If you need to… | Start here |
 | --- | --- |
 | Change how Fuseki finds services, or give callers different rights | [Runtime settings](docs/runtime.md) · [Worked access policies](examples/access/README.md) |
+| Configure a read-write dataset, with or without text and spatial search | [Dataset templates](templates/README.md) |
 | See which inputs produced the running dataset | [Read-only admin provenance view](docs/dataset-info.md) |
 | Diagnose an offline build that failed or appears stalled | [Loader events and diagnostics](docs/loader-logging.md) |
 | Try a polygon or text-and-location query with known results | [Queensland address sample](docs/geographic-queries.md) |
