@@ -17,7 +17,6 @@ Use a template to set up a dataset you can edit and search by words or location.
 
 ```sh
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
-  -e ADMIN_PASSWORD=choose-a-password \
   -v fuseki-myds:/fuseki \
   -v "$PWD/config.ttl:/config.ttl:ro" -e ASSEMBLER=/config.ttl \
   ghcr.io/kurrawong/fuseki:6.4.0-0

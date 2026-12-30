@@ -3,7 +3,7 @@ x-runtime: &runtime
   image: ${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
   environment: &runtime-env
     ASSEMBLER: /etc/site/config.ttl
-    ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+    ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
   volumes:
     - ${STATE:-fuseki-data}:/fuseki
     - ./config.ttl:/etc/site/config.ttl:ro

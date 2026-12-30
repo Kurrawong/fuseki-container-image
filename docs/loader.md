@@ -24,7 +24,7 @@ It prints a lot of messages. The last one should say `"outcome":"success"`.
 Your data is now on the web page as `ds`. Applications can query it like this:
 
 ```sh
-curl -u admin:choose-a-password http://localhost:3030/ds/query \
+curl -u admin:admin http://localhost:3030/ds/query \
   --data-urlencode 'query=SELECT * WHERE { ?s ?p ?o } LIMIT 10'
 ```
 
@@ -35,7 +35,6 @@ Load them into a new volume, by using a name such as `fuseki-data-2` in step 2. 
 ```sh
 docker rm -f fuseki
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
-  -e ADMIN_PASSWORD=choose-a-password \
   -v fuseki-data-2:/fuseki \
   ghcr.io/kurrawong/fuseki:6.4.0-0
 ```

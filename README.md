@@ -4,16 +4,15 @@ A Docker image for running [Apache Jena Fuseki](https://jena.apache.org/document
 
 ## 1. Start the server
 
-Choose your own password, then run:
-
 ```sh
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
-  -e ADMIN_PASSWORD=choose-a-password \
   -v fuseki-data:/fuseki \
   ghcr.io/kurrawong/fuseki:6.4.0-0
 ```
 
-Open <http://localhost:3030> and sign in as `admin`.
+Open <http://localhost:3030> and sign in with username `admin` and password `admin`.
+
+**Putting this into production?** Don't use the default password. Add `-e ADMIN_PASSWORD=your-password` to the command, and see [Settings](docs/runtime.md).
 
 ## 2. Add your data
 
