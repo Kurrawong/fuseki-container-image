@@ -1,6 +1,6 @@
 # Kurrawong Fuseki
 
-A Docker image for running [Apache Jena Fuseki](https://jena.apache.org/documentation/fuseki2/), a database for RDF data that you query with SPARQL. All you need is Docker.
+A Docker image for running [Apache Jena Fuseki](https://jena.apache.org/documentation/fuseki2/), a database for RDF data that you query with SPARQL. All you need is Docker (or [Podman](docs/podman.md)).
 
 ## 1. Start the server
 
@@ -38,6 +38,7 @@ Your data is kept in the `fuseki-data` volume, even if you remove the container.
 | Change the password, memory or time limit | [Settings](docs/runtime.md) |
 | Keep the server running, even after a restart | [Run it with systemd](docs/runtime.md#keep-it-running-with-systemd) |
 | Use Docker Compose | [Compose example](examples/README.md) |
+| Use Podman instead of Docker | [Podman notes](docs/podman.md) |
 | Let other people in | [Access rules](examples/access/README.md) |
 | Reload data automatically | [Automatic reloads](examples/reload/README.md) |
 | Upgrade (6.4.0 has important security fixes) | [6.4.0-0 release notes](docs/releases/6.4.0-0.md) |

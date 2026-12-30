@@ -37,9 +37,10 @@ OPTIONS=()
 # ------------------------------------------------------------ Small helpers ---
 
 # Start a server. Give it a container name, a port and the volume with its data.
+# The 9<&- stops it holding on to the lock (see below), which matters with Podman.
 start_server() {
   docker run -d --name "$1" -p "127.0.0.1:$2:3030" -v "$3:/fuseki" \
-    --restart unless-stopped -e ADMIN_PASSWORD "${OPTIONS[@]}" "$IMAGE" >/dev/null
+    --restart unless-stopped -e ADMIN_PASSWORD "${OPTIONS[@]}" "$IMAGE" >/dev/null 9<&-
 }
 
 # Ask the server on this port the CHECK question. Servers take a few seconds to
@@ -81,7 +82,7 @@ tidy_up() {
     docker rm -f "$NAME" >/dev/null 2>&1 || true
     if container_exists "$NAME-previous"; then
       docker rename "$NAME-previous" "$NAME"
-      docker start "$NAME" >/dev/null
+      docker start "$NAME" >/dev/null 9<&-
       echo "The old server is back." >&2
     fi
   fi

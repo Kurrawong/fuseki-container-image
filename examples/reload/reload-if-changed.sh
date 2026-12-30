@@ -35,4 +35,5 @@ if [[ $now != "$last_look" ]]; then exit 0; fi
 # Save this before loading. If the files change during the reload, the next run
 # will notice.
 echo "$now" > "$MEMORY/last-try"
-"$here/reload.sh"
+# The 8>&- stops the new server holding on to the lock above.
+"$here/reload.sh" 8>&-
