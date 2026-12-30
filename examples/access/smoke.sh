@@ -51,14 +51,16 @@ other_routes() {
 }
 
 declare -A secret
-for site in team catalogue editorial; do
+for site in team catalogue editorial library; do
   accounts=(admin)
-  case $site in team) accounts+=(member);; editorial) accounts+=(reader writer);; esac
+  case $site in team) accounts+=(member);; editorial) accounts+=(reader writer);; library) accounts+=(alice bob carol);; esac
   policy=$tmp/$site.ini
   cp "$site/shiro.ini" "$policy"
   for who in "${accounts[@]}"; do
     secret[$who]=$(openssl rand -hex 24)
-    printf '%s = %s, %s\n' "$who" "${secret[$who]}" "$who" >> "$policy"
+    role=$who
+    if [[ $site == library && $who != admin ]]; then role=member; fi
+    printf '%s = %s, %s\n' "$who" "${secret[$who]}" "$role" >> "$policy"
   done
   # Only this disposable fixture: private 0700 parent, file directly mounted for UID 1000.
   chmod 444 "$policy"
@@ -66,6 +68,14 @@ for site in team catalogue editorial; do
   mounts=(-v "$vol:/fuseki" -v "$root/$site/site.ttl:/site.ttl:ro" -e ASSEMBLER=/site.ttl)
   if [[ $site == catalogue ]]; then
     docker run --rm "${mounts[@]}" -v "$root/../rdf:/rdf:ro" "$image" build >/dev/null
+  elif [[ $site == library ]]; then
+    # As documented: build can't read graph rules, so name the store instead.
+    mkdir "$tmp/rdf"
+    printf '%s\n' '<https://example.org/a> <https://example.org/p> "public" <https://example.org/public> .' \
+      '<https://example.org/a> <https://example.org/p> "staff" <https://example.org/staff> .' \
+      '<https://example.org/a> <https://example.org/p> "default" .' > "$tmp/rdf/library.nq"
+    chmod 755 "$tmp/rdf"; chmod 644 "$tmp/rdf/library.nq"
+    docker run --rm -v "$vol:/fuseki" -v "$tmp/rdf:/rdf:ro" -e DATASET=/fuseki/databases/library "$image" build >/dev/null
   fi
   cid=$(docker run -d "${mounts[@]}" -v "$policy:/opt/fuseki/shiro.ini:ro" \
     -p 127.0.0.1::3030 -e FUSEKI_DATASET_INFO=true "$image")
@@ -77,7 +87,9 @@ for site in team catalogue editorial; do
   request 200 anon '/$/ping'
   request 401 anon '/$/datasets' -u 'admin:not-the-provisioned-password'
   request 200 admin '/$/datasets'
-  jq -e --arg name "/$site" '[.datasets[]."ds.name"] == [$name]' "$tmp/body" >/dev/null
+  names="/$site"
+  if [[ $site == library ]]; then names='/library /library-edit'; fi
+  jq -e --arg names "$names" '[.datasets[]."ds.name"] | sort == ($names | split(" "))' "$tmp/body" >/dev/null
   request 200 admin '/$/dataset-info' -H 'Accept: application/json'
   other_routes anon 401
   if [[ $site == catalogue ]]; then
@@ -99,6 +111,29 @@ for site in team catalogue editorial; do
     ask anon "$triple" false
     ask anon "GRAPH <$graph> { $triple }" false
     ask anon 'GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" }' true
+  elif [[ $site == library ]]; then
+    # Shiro admits every member; the assembler's lists decide who gets further.
+    edit=(-H 'Content-Type: application/sparql-update' --data 'INSERT DATA { GRAPH <https://example.org/public> { <https://example.org/a> <https://example.org/p> "added" } }')
+    for who in alice bob carol; do other_routes "$who" 403; done
+    request 401 anon '/library/query' -G --data-urlencode 'query=ASK {}'
+    request 401 anon '/library-edit/update' "${edit[@]}"
+    for who in carol admin; do request 403 "$who" '/library/query' -G --data-urlencode 'query=ASK {}'; done
+    for who in bob carol admin; do request 403 "$who" '/library-edit/update' "${edit[@]}"; done
+    ask alice 'GRAPH <https://example.org/public> { ?s ?p "added" }' false
+    request '200 204' alice '/library-edit/update' "${edit[@]}"
+    ask bob 'GRAPH <https://example.org/public> { ?s ?p "added" }' true
+    # What each person sees across the default graph, every named graph and their union.
+    all='{ ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } UNION { GRAPH <urn:x-arq:UnionGraph> { ?s ?p ?o } } UNION { GRAPH <urn:x-arq:DefaultGraph> { ?s ?p ?o } }'
+    for check in 'alice added public staff' 'bob added public'; do
+      who=${check%% *}
+      request 200 "$who" '/library/query' -G --data-urlencode "query=SELECT DISTINCT ?o { $all }" -H 'Accept: application/sparql-results+json'
+      jq -e --arg want "${check#* }" '[.results.bindings[].o.value] | sort == ($want | split(" "))' "$tmp/body" >/dev/null ||
+        { echo "library: $who sees the wrong graphs" >&2; cat "$tmp/body" >&2; exit 1; }
+    done
+    ask bob 'GRAPH <https://example.org/staff> { ?s ?p ?o }' false
+    request 200 bob '/library/query' -G --data-urlencode 'query=ASK FROM <https://example.org/staff> { ?s ?p ?o }' -H 'Accept: application/sparql-results+json'
+    jq -e '.boolean == false' "$tmp/body" >/dev/null || { echo 'library: FROM exposed a hidden graph' >&2; exit 1; }
+    for path in '/library-edit/query' '/library-edit'; do request 403 bob "$path" -G --data-urlencode 'query=ASK {}'; done
   else
     read_as=member; write_as=member
     if [[ $site == editorial ]]; then
