@@ -29,19 +29,19 @@ admin = choose-a-password, admin
 sam = another-password, member
 
 [roles]
-member = projects:read, projects:write
+member = can-read, can-edit
 admin = *
 
 [urls]
 /$/ping = anon
-/projects/query = authcBasic,perms[projects:read]
-/projects/update = authcBasic,perms[projects:write]
+/projects/query = authcBasic,perms[can-read]
+/projects/update = authcBasic,perms[can-edit]
 /** = authcBasic,roles[admin]
 ```
 
 - **`[users]`** lists people as `name = password, role`.
-- **`[roles]`** gives each role its permissions. Here, `member` can read and write. `projects:read` and `projects:write` are just names we chose, and `*` means everything.
-- **`[urls]`** says which permission each address needs. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
+- **`[roles]`** gives each role its permissions. Here, `member` can read and edit. **You can call permissions anything.** They don't have to match the dataset's name. `*` means everything.
+- **`[urls]`** says which permission each address needs. This is what connects a permission to a dataset. **The first match wins**, so keep `/**`, which makes everything else admin-only, at the end.
 
 ## Some people edit, others only read
 
@@ -51,14 +51,14 @@ Writers publish to a dataset called `articles`, and everyone else reads it. `sit
 
 ```ini
 [roles]
-reader = articles:read
-writer = articles:read, articles:write
+reader = can-read
+writer = can-read, can-edit
 admin = *
 
 [urls]
 /$/ping = anon
-/articles/query = authcBasic,perms[articles:read]
-/articles/update = authcBasic,perms[articles:write]
+/articles/query = authcBasic,perms[can-read]
+/articles/update = authcBasic,perms[can-edit]
 /** = authcBasic,roles[admin]
 ```
 
@@ -68,20 +68,20 @@ admin = *
 
 One server has both `projects` and `articles`. Researchers can edit projects and read articles. Editors can edit articles, but can't see projects.
 
-**`site.ttl`** has a service like the one above for each dataset. **`shiro.ini`** gives each dataset its own permissions:
+**`site.ttl`** has a service like the one above for each dataset. **`shiro.ini`** uses separate permissions for each one:
 
 ```ini
 [roles]
-researcher = projects:read, projects:write, articles:read
-editor = articles:read, articles:write
+researcher = read-research, edit-research, read-news
+editor = read-news, edit-news
 admin = *
 
 [urls]
 /$/ping = anon
-/projects/query = authcBasic,perms[projects:read]
-/projects/update = authcBasic,perms[projects:write]
-/articles/query = authcBasic,perms[articles:read]
-/articles/update = authcBasic,perms[articles:write]
+/projects/query = authcBasic,perms[read-research]
+/projects/update = authcBasic,perms[edit-research]
+/articles/query = authcBasic,perms[read-news]
+/articles/update = authcBasic,perms[edit-news]
 /** = authcBasic,roles[admin]
 ```
 
@@ -162,13 +162,13 @@ A library shares its books and events with everyone, but keeps its other graphs 
 
 ```ini
 [roles]
-member = library:read
+member = can-read
 admin = *
 
 [urls]
 /$/ping = anon
 /library-public/query = anon
-/library/query = authcBasic,perms[library:read]
+/library/query = authcBasic,perms[can-read]
 /** = authcBasic,roles[admin]
 ```
 
