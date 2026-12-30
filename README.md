@@ -44,7 +44,7 @@ Your data is kept in the `fuseki-data` volume, even if you remove the container.
 | I want to… | See |
 | --- | --- |
 | Load a folder of files | [Load RDF files](docs/loader.md) |
-| Search by words or location | [Dataset templates](templates/README.md) |
+| Search text or by location | [Dataset templates](templates/README.md) |
 | Change the password, memory or time limit | [Settings](docs/runtime.md) |
 | Use Docker Compose | [Compose example](examples/README.md) |
 | Let other people in | [Access rules](examples/access/README.md) |

@@ -1,11 +1,11 @@
 # Dataset templates
 
-These are ready-made [assembler files](../docs/runtime.md#assembler-files): they tell Fuseki how to set up a dataset. Use one for a dataset you can edit and search by words or location.
+These are ready-made [assembler files](../docs/runtime.md#assembler-files): they tell Fuseki how to set up a dataset. Use one for a dataset you can edit and search by text or location.
 
 | What you need | Template |
 | --- | --- |
 | Query and edit | [basic-tdb2.ttl](basic-tdb2.ttl) |
-| Plus search by words | [full-text-search.ttl](full-text-search.ttl) |
+| Plus text search | [full-text-search.ttl](full-text-search.ttl) |
 | Plus search by location | [geosparql.ttl](geosparql.ttl) |
 | Plus both | [geosparql-full-text-search.ttl](geosparql-full-text-search.ttl) |
 
@@ -37,7 +37,7 @@ docker run --rm \
   ghcr.io/kurrawong/fuseki:6.4.0-0 build
 ```
 
-## Search by words
+## Search text
 
 This finds anything with "river" in its `rdfs:label`. The template lists the other properties you can search.
 
@@ -65,7 +65,7 @@ SELECT ?place WHERE { ?place spatial:nearby (-27.5 153.0 20) }
 
 See Jena's [GeoSPARQL guide](https://jena.apache.org/documentation/geosparql/) for more searches.
 
-## Refresh the location index
+## Refresh the spatial index
 
 **Location searches don't notice changes to your data** until you rebuild the index. Run this from the folder with `config.ttl` in it:
 
@@ -79,8 +79,8 @@ docker run --rm \
 docker start fuseki
 ```
 
-Word searches update by themselves when you change data through the server.
+The text index updates by itself when you change data through the server.
 
 ## Moving from an older text template
 
-Copies of `full-text-search.ttl` from before 6.4.0-0 kept the word index in the database's folder. After you switch to the new template, back up and run the command above **without** `-e TEXT=false`, or word searches will find nothing.
+Copies of `full-text-search.ttl` from before 6.4.0-0 kept the text index in the database's folder. After you switch to the new template, back up and run the command above **without** `-e TEXT=false`, or text searches will find nothing.

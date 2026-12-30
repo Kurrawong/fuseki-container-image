@@ -5,7 +5,7 @@ There are two places to change settings:
 | To change | Use |
 | --- | --- |
 | Password, memory, optional features | [Docker settings](#docker-settings) |
-| Dataset names, where data is kept, what each dataset can do, word and location search, query time limit | An [assembler file](#assembler-files) |
+| Dataset names, where data is kept, what each dataset can do, text and location search, query time limit | An [assembler file](#assembler-files) |
 
 Who can use the server is set separately, in [access rules](../examples/access/README.md).
 
@@ -29,7 +29,7 @@ An assembler file tells Fuseki which datasets to serve and how to set them up. I
 
 **The bundled file.** The image comes with one at `/fuseki/config.ttl`. It doesn't set up any datasets. It's there for settings that apply to the whole server, and the only one it sets is the [query time limit](#query-time-limit).
 
-**Write your own** if you want word or location search, or to choose exactly what a dataset can do. Start from one of these:
+**Write your own** if you want text or location search, or to choose exactly what a dataset can do. Start from one of these:
 
 - [Dataset templates](../templates/README.md): editable datasets, with or without search. They also show how to run the server with your file.
 - [Compose example](../examples/config.ttl): a read-only dataset with search.
@@ -41,7 +41,7 @@ To learn more, see the Jena guides:
 
 - [Configuring Fuseki](https://jena.apache.org/documentation/fuseki2/fuseki-configuration.html)
 - [What a dataset's addresses can do](https://jena.apache.org/documentation/fuseki2/fuseki-config-endpoint.html)
-- [Word search](https://jena.apache.org/documentation/query/text-query.html) and [location search](https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html)
+- [Text search](https://jena.apache.org/documentation/query/text-query.html) and [location search](https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html)
 - [How assembler files work](https://jena.apache.org/documentation/assembler/assembler-howto.html)
 
 ## Query time limit
@@ -80,7 +80,7 @@ Set `FUSEKI_DATASET_INFO=true` to add a page showing how each dataset was [loade
 
 - **When it was loaded**, and with which version of Jena.
 - **The files:** how many, their total size, and the name, size, format and checksum of up to 32 of them. Use a checksum to check whether you have the exact same file.
-- **How it was loaded:** the options used, the named graph, and any word or location indexes.
+- **How it was loaded:** the options used, the named graph, and any text or spatial indexes.
 - **Index rebuilds** and other maintenance since then.
 - **Right now:** whether it's accepting requests, how many are running, and its endpoints.
 

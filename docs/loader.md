@@ -100,10 +100,10 @@ Most people won't need these. For on/off options, use `true` or `false`.
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| `TEXT` | On if your assembler file sets up word search | Builds the word search index. |
-| `SPATIAL` | On if your assembler file sets `geosparql:spatialIndexFile` | Builds the location index. |
-| `SPATIAL_INDEX_FILE` | From your assembler file | Saves the location index somewhere else. The server's assembler file must use the same path. |
-| `SRS_URI` | From your assembler file, or worked out from the data | The coordinate system for the location index. |
+| `TEXT` | On if your assembler file has a `text:TextDataset` | Builds the text index. |
+| `SPATIAL` | On if your assembler file sets `geosparql:spatialIndexFile` | Builds the spatial index. |
+| `SPATIAL_INDEX_FILE` | `geosparql:spatialIndexFile` in your assembler file | Saves the spatial index somewhere else. The server's assembler file must use the same path. |
+| `SRS_URI` | `geosparql:srsUri` in your assembler file, or worked out from the data | The coordinate system for the spatial index. |
 | `STATS` | `true` | Collects statistics that help Fuseki run queries faster. |
 | `STATS_GRAPH` | `combined` | Which data to collect statistics from: `combined` (everything), `default` (the default graph), `union` (all named graphs), or the names of graphs. Separate several with spaces. |
 
