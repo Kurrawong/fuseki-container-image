@@ -133,7 +133,3 @@ docker start fuseki
 ## If you can't have any time offline
 
 Put a reverse proxy in front of Fuseki. Start the new server on a different port, point the proxy at it, then stop the old one.
-
-## A stricter version
-
-The [systemd example](../systemd/README.md) follows the same steps, with more checks for running unattended: memory and disk limits, recovery after a power cut, and skipping reloads when nothing has changed. It's much longer, so start here first.
