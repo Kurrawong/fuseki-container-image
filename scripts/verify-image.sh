@@ -26,6 +26,7 @@ SMOKE_DYNAMIC_PORT=1 scripts/fuseki-smoke-test.sh
 compose down -v
 env -u USE_XLOADER scripts/build-serve-test.sh
 USE_XLOADER=true scripts/build-serve-test.sh
+timeout -k 30s 15m bash tests/templates/test-templates.sh
 timeout -k 30s 15m bash tests/spatial/test-refresh.sh
 IMAGE="$FUSEKI_TEST_IMAGE" timeout -k 30s 15m bash examples/access/smoke.sh
 # The VM helper puts stores in owned Docker volumes. Its private operator
