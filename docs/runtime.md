@@ -81,7 +81,7 @@ A Shiro file says who can sign in and which addresses they can use. It's named a
 
 **The bundled file.** The image comes with [one](../docker/shiro.ini) at `/opt/fuseki/shiro.ini`, so your data is protected from the start. It has one user, `admin`, who can do everything. Nobody else can do anything, except use the health check at `/$/ping`. Its password comes from `ADMIN_PASSWORD`.
 
-**Write your own** if you want to add people, let anyone read your data, or let some people read but not edit. Start from one of the [access examples](../examples/access/README.md), which also show how to run the server with your file.
+**Write your own** if you want to add people, let anyone read your data, or let some people read but not edit. Start from one of the [access examples](../examples/access/README.md).
 
 - **Your file replaces the bundled one,** so include an admin user.
 - **`ADMIN_PASSWORD` only works if your file uses it.** Write `admin = ${ADMIN_PASSWORD}, admin` under `[users]`, or put a password there directly.
