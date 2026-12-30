@@ -24,4 +24,4 @@ To stop, run `docker compose down`. Your data is kept. To **delete the data** an
 ## Other examples
 
 - [Let other people in](access/README.md)
-- [Reload data every night](systemd/README.md)
+- [Reload data automatically](reload/README.md)

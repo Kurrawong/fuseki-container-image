@@ -38,6 +38,6 @@ Your data is kept in the `fuseki-data` volume, even if you remove the container.
 | Change the password, memory or time limit | [Settings](docs/runtime.md) |
 | Use Docker Compose | [Compose example](examples/README.md) |
 | Let other people in | [Access rules](examples/access/README.md) |
-| Reload data every night | [Scheduled reloads](examples/systemd/README.md) |
+| Reload data automatically | [Automatic reloads](examples/reload/README.md) |
 | Upgrade (6.4.0 has important security fixes) | [6.4.0-0 release notes](docs/releases/6.4.0-0.md) |
 | Work on this image | [For maintainers](docs/ci.md) |
