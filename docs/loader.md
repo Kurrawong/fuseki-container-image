@@ -65,8 +65,53 @@ Add these before the image name, for example `-e BAD_INPUTS=skip`.
 | `BAD_INPUTS=skip` | Skips files with mistakes instead of stopping. The skipped files are listed in `/fuseki/input-rejections-….jsonl`. |
 | `GRAPH=https://example.org/my-graph` | Puts plain triples (such as Turtle) in this named graph. |
 | `ASSEMBLER=/config.ttl` | Uses your own [assembler file](runtime.md#assembler-files). |
-| `THREADS=2` | How many files to check at once. Use fewer if you run out of memory. |
+| `THREADS=2` | How many files to check at once. Use fewer if you run out of memory. By default, up to 4. |
 | `USE_XLOADER=true` | Uses a different loader that may suit very large data. |
 | `SKIP_LOAD=true` | Loads nothing, and only rebuilds search indexes and statistics. |
 
-Less common options are in the [loader's source](../docker/loader/build.py).
+<details>
+<summary>All other options</summary>
+
+Most people won't need these. For on/off options, use `true` or `false`.
+
+**Files and folders**
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `RDF_DIR` | `/rdf` | Folder inside the container to load files from. |
+| `DATASET` | From your assembler file, or `/fuseki/databases/ds` | Where to save the database. If you set this, you also need an assembler file that points the server to the same place. |
+| `TMP_DIR` | The container's temporary folder | Folder for temporary files. It must already exist. Set it to `/fuseki` if you run out of temporary space. |
+
+**Checking files**
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `SKIP_VALIDATION` | `false` | Turns off the strict checks. Files that aren't valid RDF still won't load. |
+| `SKIP_NUL_CHECK` | `false` | Turns off the check for NUL bytes, which are often a sign of a damaged file. |
+
+**Loading**
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `TDB2_MODE` | `phased` | How the normal loader works: `phased`, `basic`, `sequential`, `parallel` or `light`. See [Jena's guide](https://jena.apache.org/documentation/tdb2/tdb2_cmds.html). |
+| `JVM_ARGS` | Automatic | Java memory settings, such as `-Xmx2g`. Each file being checked at once can use this much. |
+
+**Search indexes and statistics**
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `TEXT` | On if your assembler file sets up word search | Builds the word search index. |
+| `SPATIAL` | On if your assembler file sets `geosparql:spatialIndexFile` | Builds the location index. |
+| `SPATIAL_INDEX_FILE` | From your assembler file | Saves the location index somewhere else. The server's assembler file must use the same path. |
+| `SRS_URI` | From your assembler file, or worked out from the data | The coordinate system for the location index. |
+| `STATS` | `true` | Collects statistics that help Fuseki run queries faster. |
+| `STATS_GRAPH` | `combined` | Which data to collect statistics from: `combined` (everything), `default` (the default graph), `union` (all named graphs), or the names of graphs. Separate several with spaces. |
+
+**Messages**
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| `BUILD_DIAGNOSTICS` | `summary` | How much detail to show when something fails: `quiet`, `summary` or `raw`. `raw` can include your data and passwords, so check it before sharing. |
+| `BUILD_PROGRESS_SECONDS` | `15` | How often to print a progress message, from 5 to 300 seconds. |
+
+</details>
