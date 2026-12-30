@@ -1,20 +1,72 @@
-# Reload a read-only dataset on a Linux VM
+# Reload data on a schedule on a Linux VM
 
-Use this recipe if you operate **one VM serving periodic, complete RDF snapshots** and want to keep serving the old data while a replacement builds. The [helper](manage) builds in a separate Docker volume, stops the old server, starts the candidate on the same port, then checks an authenticated, dataset-specific `ASK`. A true result verifies the selection; on a failed switch it tries to restore and probe the previous one. A ping or HTTP 200 alone is not enough.
+This setup reloads a **read-only** dataset from files every night on one Linux machine. The old data stays online while the new database is built. If the new one fails its check, the [helper script](manage) tries to put the old one back.
 
-For a one-off load, use [Compose](../README.md) instead. This recipe **does not replay live edits or provide zero-downtime cutover**. Reads are interrupted while the servers switch, and the candidate starts on the serving port before its probe finishes. Measure restart time for your dataset; if clients must not reach an unverified candidate, [stage it on a private backend](../../docs/spatial-refresh-reference.md#short-read-interruption-stage-bluegreen-behind-a-proxy).
+## Is this right for you?
 
-**Legacy `gen.*/base` installation? Stop here.** Do not replace its helper or run the new units in place. Use the [migration procedure](#migrate-a-legacy-installation) instead.
+**Use it if** you regularly get a **complete** new set of RDF files and run a single machine.
+
+**Don't use it if:**
+
+- You only need to load data once. Use [Compose](../README.md).
+- People edit the data online. **Those edits would be lost** at the next reload.
+- You can't have any interruption. Queries stop briefly while the servers swap, so time it with your own data.
+- Nobody may ever see unchecked data. The new server uses the public port for a moment before its check finishes. [Test it on a private server first](../../docs/spatial-refresh-reference.md#short-read-interruption-stage-bluegreen-behind-a-proxy) instead.
+
+**Already have an older version of this setup,** with `gen.*/base` folders? Stop here. Don't replace its script or start the new units. Follow [Migrate a legacy installation](#migrate-a-legacy-installation).
+
+## How a reload works
+
+1. The script checks whether the files or settings have changed.
+2. If so, it builds a new database in its own Docker volume.
+3. It stops the old server and starts the new one on the same port.
+4. It signs in and asks a question you chose, the **probe**. The answer must be `true`.
+5. If that fails, it tries to go back to the old server and check that too.
 
 ## Install on a fresh VM
 
-Run as root in Bash from `examples/systemd/`. Use local rootful Docker with memory limits and local volumes, systemd, Python 3.11+, GNU coreutils, OpenSSL and a free loopback port (default 3030). Budget for **current + rollback + candidate + scratch + free disk reserve**, plus RAM for the server and builder together. Defaults are 2 GiB per container, 1 GiB host RAM reserve, 2 GiB minimum estimated build space and 2 GiB disk reserve. Measure with representative inputs and keep off-host backups; the space estimate is not a quota.
+**You need:**
 
-The installation below uses the [park catalogue](../rdf/), [query-only service](../config.ttl) and a [separate probe account](probe-shiro.ini). Set `IMAGE` to a locally available tag or a published digest if not using the example tag. The helper resolves the local image ID before each build; it never pulls. Keep all mutable database, scratch and index paths under `/fuseki`.
+- Root access, Bash and systemd
+- Docker on the same machine (not rootless), with memory limits and local volumes
+- Python 3.11 or newer, GNU coreutils and OpenSSL
+- A free local port (3030 unless you change it)
+- Enough **disk** for three databases at once (current, previous and new), plus working space and some spare
+- Enough **memory** for the server and the loader to run together. By default each gets 2 GiB, and 1 GiB is kept for the machine.
+
+By default the script wants at least 2 GiB for building and 2 GiB spare disk. That's an estimate, not a limit, so test with data of a realistic size. Keep backups on another machine.
+
+### 1. Choose what to install
+
+You can skip this and install the [park sample](../rdf/) first to see how everything works. To use your own data, set these in the root terminal you'll install from:
+
+| Setting | What it is | If you leave it out |
+| --- | --- | --- |
+| `INPUT` | Full path to the folder with your RDF files | The park sample |
+| `PROBE_QUERY` | A question that's only `true` when your data has loaded properly | A question about the park. **You must set this if you set `INPUT`.** |
+| `CONFIG` | Full path to your [settings file](../README.md#change-the-settings) | The [sample settings](../config.ttl): read-only, with word and location search |
+| `SERVICE` | The dataset's name. It must match `fuseki:name` in your settings file. | `ds` |
+
+For example:
+
+```bash
+export INPUT=/data/my-rdf
+export PROBE_QUERY='ASK { <https://your.data/thing> <https://your.data/property> "a value you know is there" }'
+```
+
+If that fact is in a named graph, write `ASK { GRAPH <https://your.graph/name> { … } }`. Avoid something like `ASK { ?s ?p ?o }`: it's true for almost any data, so it wouldn't notice if the wrong files were loaded.
+
+### 2. Install
+
+Run this as root, in the same terminal, from the `examples/systemd/` folder. It also makes a [separate account for the probe](probe-shiro.ini). It stops if any of its files already exist.
 
 ```bash
 (
   set -eu; umask 077
+  input=${INPUT:-../rdf} config=${CONFIG:-../config.ttl} service=${SERVICE:-ds}
+  if [[ -n ${INPUT:-} && -z ${PROBE_QUERY:-} ]]; then echo "Set PROBE_QUERY for your own data" >&2; exit 1; fi
+  query=${PROBE_QUERY:-'ASK { <https://example.org/park> <http://www.w3.org/2000/01/rdf-schema#label> "Riverside park" }'}
+  [[ -d $input && -f $config && $service =~ ^[A-Za-z0-9_-]+$ ]] || { echo "Check INPUT, CONFIG and SERVICE" >&2; exit 1; }
   root=/srv/fuseki site=/etc/fuseki-site
   units=(fuseki-reload.service fuseki-serve.service fuseki-reload.timer)
   for path in "$root" "$site" /usr/local/sbin/fuseki-manage; do
@@ -30,14 +82,15 @@ The installation below uses the [park catalogue](../rdf/), [query-only service](
   docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image"
   install -d -m 700 "$site" "$root" "$root/releases" "$root/inputs"
   install -d -m 755 "$root/inputs/initial" # bind-mounted as /rdf for UID 1000
-  install -m 644 ../rdf/* "$root/inputs/initial/"
+  cp -R "$input/." "$root/inputs/initial/"
+  chmod -R u=rwX,go=rX "$root/inputs/initial"
   ln -s initial "$root/inputs/current"
-  install -m 600 ../config.ttl "$site/config.ttl"
+  install -m 600 "$config" "$site/config.ttl"
   probe=$(openssl rand -hex 24); admin=$(openssl rand -hex 24)
-  sed "s/@PROBE_PASSWORD@/$probe/" probe-shiro.ini > "$site/shiro.ini"
-  echo 'ASK { <https://example.org/park> <http://www.w3.org/2000/01/rdf-schema#label> "Riverside park" }' > "$site/probe.rq"
+  sed "s/@PROBE_PASSWORD@/$probe/; s#^/ds/query#/$service/query#" probe-shiro.ini > "$site/shiro.ini"
+  printf '%s\n' "$query" > "$site/probe.rq"
   printf '%s\n' "IMAGE=$image" "ADMIN_PASSWORD=$admin" PROBE_USER=probe "PROBE_PASSWORD=$probe" \
-    "FUSEKI_RELEASE_ROOT=$root" "FUSEKI_SITE=$site" FUSEKI_PROBE_PATH=/ds/query \
+    "FUSEKI_RELEASE_ROOT=$root" "FUSEKI_SITE=$site" "FUSEKI_PROBE_PATH=/$service/query" \
     SERVE_MEMORY_MIB=2048 BUILD_MEMORY_MIB=2048 HOST_HEADROOM_MIB=1024 \
     BUILD_SPACE_MIB=2048 DISK_HEADROOM_MIB=2048 > "$site/site.env"
   install -m 755 manage /usr/local/sbin/fuseki-manage
@@ -49,19 +102,40 @@ The installation below uses the [park catalogue](../rdf/), [query-only service](
 )
 ```
 
-**Check:** `systemctl is-active fuseki-serve` should say `active`, `readlink -e /srv/fuseki/current` should name a generation, and `systemctl list-timers fuseki-reload.timer` should list the next check. The [timer](fuseki-reload.timer) runs two minutes after boot and nightly at 03:00. On failure, inspect `journalctl -u fuseki-reload -u fuseki-serve --since today`.
+To use another image, set `IMAGE` first. After installation, the script never downloads images, so any new one must already be on the machine. To upgrade later, follow the [6.4.0-0 steps](../../docs/releases/6.4.0-0.md#systemd-snapshot-deployments); restarting the server alone keeps the old image. Keep every database, index and working folder in your settings under `/fuseki`.
 
-## Publish the next snapshot
-
-When the source changes, stage a **new, complete directory directly under `inputs/`**, readable by UID 1000. No symlinks, devices or FIFOs inside the snapshot. Don't edit a snapshot during scanning or loading. Set `probe.rq` to a fact specific to this batch (such as a version literal); serialize publication and configuration changes with reloads. For a prepared directory named `batch2`:
+### 3. Check that it worked
 
 ```bash
-cd /srv/fuseki/inputs && test -d batch2 &&
-  ln -s batch2 .next && mv -Tf .next current &&
+systemctl is-active fuseki-serve                 # active
+readlink -e /srv/fuseki/current                  # a folder named gen.…
+systemctl list-timers fuseki-reload.timer        # when it next runs
+```
+
+It runs two minutes after the machine starts, and every night at 03:00. You can change that in the [timer file](fuseki-reload.timer).
+
+**If something went wrong,** look at the logs:
+
+```bash
+journalctl -u fuseki-reload -u fuseki-serve --since today
+```
+
+## Load new data
+
+1. Put the **complete** new set of files in a new folder under `/srv/fuseki/inputs/`. Give it any name you like, such as `batch2` or a date. User 1000 must be able to read them. Only use ordinary files and folders, not links.
+2. Edit `/etc/fuseki-site/probe.rq` so it asks about something that's **only in the new data**, such as a version number. Do this and step 3 together, while no reload is running or about to start.
+3. Switch to the new folder and reload. Set `NEW` to its name:
+
+```bash
+NEW=batch2
+cd /srv/fuseki/inputs && test -d "$NEW" &&
+  ln -s "$NEW" .next && mv -Tf .next current &&
   systemctl start fuseki-reload.service     # or leave the reload to the timer
 ```
 
-A changed fingerprint triggers a build. Unchanged input and settings skip the build **only if** the current service has the expected identity and answers its probe correctly. A failed probe is an error, not a healthy timer tick.
+Don't change a folder while it's being loaded.
+
+If nothing has changed, the script skips the build, but still checks that the server gives the right answer. If it doesn't, the script reports an error.
 
 <details><summary>Customize the deployment, budgets and retention</summary>
 
@@ -77,11 +151,27 @@ Retention keeps the current and rollback generations plus `KEEP_EXTRA=0..20` add
 
 </details>
 
-## Recover or roll back only when needed
+## If something goes wrong
 
-A **build** failure leaves the selected server alone. For a **switch** failure the intent journal protects both generations during recovery. A failed first deployment leaves no previous selection to restore. If recovery itself fails or power is lost, inspect the journal, `pending.json` and Docker. Leave the intent and volumes intact, correct the cause, then rerun `fuseki-reload.service`; the timer can also retry. A standalone start refuses an abandoned switch. Keep traffic fenced if the previous service cannot be verified. See the journal and, when written, `last-failure.json` for diagnostics, not a retained partial database.
+**The build failed.** Nothing has changed: the old server is still running. Fix the files and reload.
 
-For a bad but previously accepted snapshot, select a **verified** rollback generation. It restores the recorded image, config **and credentials**: don't restore revoked access. If its old policy is no longer appropriate, rebuild the old RDF with the approved policy instead. As root, stop the timer and wait for any active reload to finish; both operations take the same nonblocking lock.
+**The swap failed.** The script tries to go back to the old server. (If this was your first load, there's nothing to go back to.)
+
+**Going back failed too, or the power went out.** Don't delete anything.
+
+1. Look at the logs, `last-failure.json` if there is one, `pending.json`, and Docker.
+2. Fix the cause.
+3. Run `systemctl start fuseki-reload.service` again. The timer may also retry by itself.
+
+The server won't start by itself in the middle of an unfinished swap. If you can't confirm the old server is right, keep people away from it until you can.
+
+### Go back to the previous data
+
+Use this if the new data loaded fine but turns out to be wrong.
+
+**This also brings back the old passwords and access rules.** If you've since removed someone's access, they'd get it back. In that case, reload the old files with your current rules instead.
+
+Run as root. Stop the timer, wait for any reload to finish, then roll back:
 
 ```bash
 systemctl stop fuseki-reload.timer
@@ -91,14 +181,28 @@ previous=$(readlink -e /srv/fuseki/rollback) &&
     /usr/local/sbin/fuseki-manage rollback "$(basename "$previous")"
 ```
 
-Rollback probes even a previously verified target. Check the selected generation and a known answer. Fix the inputs/config **before** resuming the timer with `systemctl start fuseki-reload.timer`, or it can redeploy the unwanted snapshot. `PROBE_TIMEOUT_SEC` defaults to 90 per startup/readiness wait, plus in-flight calls.
+The script checks the old version before accepting it. Check an answer yourself too.
+
+**Fix the files or settings before you turn the timer back on**, or it may load the bad data again:
+
+```bash
+systemctl start fuseki-reload.timer
+```
+
+If your server is slow to start, raise `PROBE_TIMEOUT_SEC`. The default is 90 seconds for each wait.
 
 ## Migrate a legacy installation
 
-Only for operators with the old `gen.*/base` layout: the new helper does not adopt its releases or admin-only `site.env`. The goal is a **fresh, independently verified** generation, not an in-place conversion.
+This is only for the old setup with `gen.*/base` folders. The new script can't use the old databases or the old `site.env`, so you'll build a fresh copy and move over to it.
 
-1. Keep the legacy helper, units, exact image, `site.env`, Shiro/assembler and `current` link together. Back up the whole stopped store and any external indexes, or use a verified transaction-consistent backup. Never copy live TDB2 files.
-2. Prefer a separate VM. Install into fresh directories, rebuild from authoritative RDF (or a verified complete RDF export), provision the query reader and probe, set budgets, and check known queries and graph counts. Don't start two controllers of the same unit names on one host.
-3. Switch traffic only after validation; retain the old read-only VM for route rollback. For a single VM, schedule downtime, stop/disable the old timer and service with the original units, archive its helper and units outside the systemd search path, and reload the daemon **before** installing replacements in fresh paths. Roll back legacy releases only with the saved legacy units, helper and credentials.
+1. **Save everything from the old setup together:** the script, units, exact image, `site.env`, Shiro and assembler files, and the `current` link. Stop the server and back up the whole database and any indexes stored elsewhere (or use a backup method you've proved is consistent). Never copy a database while it's in use.
+2. **Install the new setup, on a different VM if you can.** Use new folders and build from your original RDF files, or a complete export you've checked. Create the query and probe accounts, set the memory and disk limits, and check known queries and graph sizes. Don't run both setups on one machine: their units have the same names.
+3. **Switch people over only after you've checked it.** Keep the old VM, read-only, so you can switch back.
 
-**For maintainers, not installation:** From the repository root, `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh` exercises real builds, volumes, probes and rollback with a private `systemctl` stand-in. It does not install host units or establish your production capacity or cutover time.
+**If you only have one VM,** plan for downtime. Use the old units to stop and disable the old timer and service. Move the old script and units somewhere systemd doesn't look, and run `systemctl daemon-reload`. Only **then** install the new setup, in new folders. To go back to an old database, use the saved old units, script and passwords.
+
+<details><summary>For maintainers: test the script</summary>
+
+From the top folder of the repository, run `FUSEKI_TEST_IMAGE=fuseki-ci:local tests/systemd/test-manage.sh`. It tests real builds, volumes, probes and rollback, but uses a stand-in for `systemctl`. It doesn't install units, and doesn't tell you how your own machine will perform.
+
+</details>

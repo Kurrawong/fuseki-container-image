@@ -1,10 +1,79 @@
-# Query the Queensland address sample
+# Search by location or words
 
-If you're writing a location search, use this [four-address fixture](../testdata/data-geosparql.ttl) to check your SPARQL against known answers. Start it once, then compare a polygon filter, a stored feature boundary and a label search. Skip this extra dataset for an ordinary [server quickstart](../README.md#run-the-server); to diagnose a stale index, use the [index-specific check](spatial-refresh.md) instead.
+This guide shows how to find things inside an area, near a point or by the words in their names. The first part works with your own data. The second part is a [small sample](#try-it-on-sample-data) where the right answers are already known.
 
-## Start the address sample
+If searches are missing recent changes, see [Refresh the spatial index](spatial-refresh.md).
 
-From the repository root, use Bash, Docker, OpenSSL, jq and curl. Mount the [address configuration](../testdata/config-geosparql.ttl) separately from the RDF input.
+## What your data and settings need
+
+| To search by | Your data needs | Your [settings file](../examples/README.md#change-the-settings) needs |
+| --- | --- | --- |
+| Location | Places linked to a shape with `geo:hasGeometry`, and the shape's position in `geo:asWKT` | A `geosparqlDataset` |
+| Words | Text in a property such as `rdfs:label` | A `text:TextDataset` that lists that property |
+
+A database loaded with the [basic guide](loader.md) has neither. Use the [Compose guide](../examples/README.md) or a [dataset template](../templates/README.md) to add them.
+
+In Turtle, a place with a location looks like this:
+
+```turtle
+@prefix geo:  <http://www.opengis.net/ont/geosparql#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<https://example.org/park> rdfs:label "Riverside park" ;
+    geo:hasGeometry <https://example.org/park-location> .
+<https://example.org/park-location> geo:asWKT "POINT(153.0 -27.5)"^^geo:wktLiteral .
+```
+
+## Queries you can adapt
+
+Change the coordinates and words to your own.
+
+**Watch the order of coordinates.** Shapes written as text (WKT), as here, use **longitude then latitude**. `spatial:` searches use **latitude then longitude**. Mixing them up is an easy way to get no results.
+
+If your data is in a named graph and your settings don't include `tdb2:unionDefaultGraph true`, put the search inside `GRAPH <https://your.graph/name> { … }`.
+
+**Inside an area you draw.** List the corners in order, and finish on the one you started with:
+
+```sparql
+PREFIX geo:  <http://www.opengis.net/ont/geosparql#>
+PREFIX geof: <http://www.opengis.net/def/function/geosparql/>
+SELECT DISTINCT ?place WHERE {
+  ?place geo:hasGeometry/geo:asWKT ?location .
+  FILTER(geof:sfWithin(?location, "POLYGON((152 -28, 154 -28, 154 -26, 152 -26, 152 -28))"^^geo:wktLiteral))
+}
+```
+
+**Near a point.** The numbers are latitude, longitude and distance in kilometres:
+
+```sparql
+PREFIX spatial: <http://jena.apache.org/spatial#>
+SELECT DISTINCT ?place WHERE { ?place spatial:nearby (-27.5 153.0 20) }
+```
+
+The results can include larger areas that cover the point, not just single places.
+
+**Inside another place in your data.** Use this when the area, such as a suburb, is in your data with its own shape:
+
+```sparql
+PREFIX geo: <http://www.opengis.net/ont/geosparql#>
+SELECT DISTINCT ?place WHERE { ?place geo:sfWithin <https://your.data/area> }
+```
+
+**By words.** The property must be one your settings make searchable:
+
+```sparql
+PREFIX text: <http://jena.apache.org/text#>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+SELECT ?thing WHERE { ?thing text:query (rdfs:label "river") }
+```
+
+To combine searches, put both conditions in one query and use the same variable, as in the [last example below](#words-and-location-together).
+
+## Try it on sample data
+
+This loads four [Queensland addresses](../testdata/data-geosparql.ttl), plus a rough rectangle around Australia (not its real border). You need Bash, Docker, OpenSSL, jq and curl. Run everything from the top folder of this repository, in one terminal.
+
+**1. Load the addresses and start the server.** This sample has [its own settings file](../testdata/config-geosparql.ttl).
 
 ```bash
 IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
@@ -17,7 +86,9 @@ docker run --rm --no-healthcheck "${site[@]}" -e GRAPH=https://example.org/addre
   SERVER=$(docker run -d --rm -p 127.0.0.1::3030 -e ADMIN_PASSWORD "${site[@]}" "$IMAGE" serve)
 ```
 
-If the build fails, leave the server stopped and retry with a fresh volume. After success, look up the port and define this helper to print result rows as JSON:
+If the build fails, the server won't start. Run the step again to start over.
+
+**2. Wait for the server and make a shortcut.** This creates a command called `addresses` that sends a query and prints the results.
 
 ```bash
 set -o pipefail
@@ -29,9 +100,9 @@ addresses() {
 }
 ```
 
-## Check a user-supplied polygon
+### Inside an area
 
-Use `geof:sfWithin` when you have the boundary as WKT rather than as a feature in the dataset. WKT here uses longitude followed by latitude. Expect two address IDs (Springwood and Moorooka):
+You should get two addresses, in Springwood and Moorooka:
 
 ```bash
 addresses 'PREFIX geo: <http://www.opengis.net/ont/geosparql#>
@@ -42,11 +113,9 @@ SELECT DISTINCT ?address WHERE {
 }'
 ```
 
-## Optional: search by feature or by label
+### Inside another place
 
-<details><summary>Find the four addresses within the sample Australia bounding box</summary>
-
-**Within a feature already in the dataset.** With query rewriting enabled in this assembler, use the relation between features. The fixture uses a bounding box, not a national boundary. It contains all four sample addresses:
+All four addresses are inside the Australia rectangle:
 
 ```bash
 addresses 'PREFIX addr: <https://linked.data.gov.au/def/addr/>
@@ -56,11 +125,9 @@ SELECT DISTINCT ?address WHERE {
 }'
 ```
 
-</details>
+### Words and location together
 
-<details><summary>Find the two Australian addresses matching “Drive”</summary>
-
-**Search labels within that feature.** Lucene's `text:query` searches the configured label field; join on the address to apply the geographic condition. Two matching labels contain “Drive”:
+This finds labels containing "Drive", then keeps only the ones inside the rectangle. You should get two:
 
 ```bash
 addresses 'PREFIX text: <http://jena.apache.org/text#>
@@ -72,8 +139,8 @@ SELECT DISTINCT ?address ?label WHERE {
 }'
 ```
 
-See Jena's [GeoSPARQL](https://jena.apache.org/documentation/geosparql/) and [text query](https://jena.apache.org/documentation/query/text-query.html) guides for additional functions and result bindings. Query results alone don't establish which index a query plan used.
+Getting the right rows doesn't prove which index was used. To learn more, see Jena's guides to [GeoSPARQL](https://jena.apache.org/documentation/geosparql/) and [text search](https://jena.apache.org/documentation/query/text-query.html).
 
-</details>
+### Clean up
 
-When finished, stop the example with `docker stop "$SERVER"`. To discard **only this sample database**, run `docker volume rm "$BASE"`.
+Stop the sample with `docker stop "$SERVER"`. To **permanently delete** its database as well, run `docker volume rm "$BASE"`.

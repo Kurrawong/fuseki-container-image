@@ -1,16 +1,27 @@
-# Editorial: publish changes without handing out admin access
+# Editorial: some people publish, others only read
 
-Use this when analysts should query a dataset but only the publishing job should change it. Expect an edit to fail for a reader, succeed for a writer, and be visible on the reader's next query. A writer can **delete RDF**, but cannot manage Fuseki. Skip this policy if everyone may edit ([team](../team/README.md)) or if there should be no HTTP writes at all ([catalogue](../catalogue/README.md)).
+Choose this when some people should only read the data and others, or an automated job, should change it. If everyone can edit, use [team](../team/README.md). If nobody should edit online, use [catalogue](../catalogue/README.md).
 
-[Start with `SITE=editorial`](../README.md); no offline seed is needed. Give the analyst `reader`, the job `writer` and only the operator `admin`. [Assembler](site.ttl) · [Shiro policy](shiro.ini).
+First, [set up and start the example](../README.md) with `SITE=editorial`. Then come back here.
 
-| Routes | Required permission | Granted to |
+The name `editorial` and the `example.org` addresses are only examples. To use your own, see [Use it for your own data](../README.md#4-use-it-for-your-own-data).
+
+## Who can do what
+
+Give `reader` to people who only look, `writer` to whoever publishes, and `admin` only to the person running the server.
+
+| Address | What it's for | Who can use it |
 |---|---|---|
-| `/editorial/query`, `/editorial/graphs?graph=…` | `editorial:read` — query or read-only GSP | Reader, writer, admin |
-| `/editorial/update`, `/editorial/data?graph=…` | `editorial:write` — SPARQL update or read/write GSP | Writer, admin |
-| UI, `/$/datasets`, service root, unlisted paths | `admin` **role** | Admin only (except anonymous `/$/ping`) |
+| `/editorial/query`, `/editorial/graphs?graph=…` | Reading | Reader, writer, admin |
+| `/editorial/update`, `/editorial/data?graph=…` | Reading and changing data | Writer, admin |
+| `/$/ping` | Health check | Anyone |
+| Everything else, including `/$/datasets` and the web interface | Managing the server | Admin only |
 
-Use the same update as two different users. An authenticated reader is refused; a writer can publish:
+**A writer can delete data**, but can't manage the server.
+
+## Check that writers can publish and readers can't
+
+This tries the same change as both people. The reader should be refused (403) and the writer should succeed (a number starting with 2). The reader should then be able to see the change.
 
 ```bash
 publish() {
@@ -26,7 +37,9 @@ as reader -f -G "$BASE/editorial/query" --data-urlencode \
 as reader -f -H 'Accept: text/turtle' "$BASE/editorial/graphs?graph=https://example.org/draft"  # contains "ready"
 ```
 
-Try the alternate routes rather than trusting a successful login:
+## Check the other ways in
+
+Someone might be blocked at one address but not another, so test them all:
 
 ```bash
 as reader -o /dev/null -w '%{http_code}\n' -X DELETE "$BASE/editorial/graphs?graph=https://example.org/draft"  # 405: read-only operation
@@ -35,4 +48,16 @@ as writer -o /dev/null -w '%{http_code}\n' "$BASE/\$/datasets"                  
 as admin -f "$BASE/\$/datasets"                                                                               # lists /editorial
 ```
 
-The two GSP names are intentional. The `perms` filter checks a permission **on a URL**, not whether a `PUT` or `DELETE` would be safe. Readers can reach `graphs` because its Fuseki operation is `gsp-r`, never `gsp-rw`. Don't add a write operation at that same name or relax the admin-only fallback.
+- **403** means "you're signed in, but not allowed".
+- **405** means that address can't do this for anyone.
+
+## If you change these rules
+
+`graphs` and `data` look alike, but the difference matters: `graphs` can only read, while `data` can also write. The access rules only look at the **address**, not at whether a request would delete something. So:
+
+- Never add anything that writes to the `graphs` address.
+- Keep the last rule, which makes everything else admin-only.
+
+In the rules file, the permissions are called `editorial:read` and `editorial:write`.
+
+Files: [what the server can do](site.ttl) · [who can do it](shiro.ini)

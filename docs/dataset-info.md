@@ -1,11 +1,45 @@
-# Dataset provenance and status (optional Admin UI extension)
+# See which files a dataset was built from
 
-If you're the Fuseki administrator and need to answer “which files built the dataset I'm serving?”, this view puts the running service next to its loader receipts. Leave it off for ordinary SPARQL clients: it is **read-only, admin-only and disabled by default**. It can report what was recorded, not whether later writes changed the data.
+This optional page in the Admin UI shows which files each dataset was loaded from, and when. **Only the admin can see it, it can't change anything, and it's off by default.**
 
-1. **Enable it on the server only.** Set `FUSEKI_DATASET_INFO=true` and recreate the serving container with its existing base, assembler and credentials. Do **not** rerun the loader. For the [worked Compose example](../examples/README.md), run `FUSEKI_DATASET_INFO=true docker compose up -d --wait server` in the original `examples/` shell.
-2. **Sign in and check a dataset.** On the stock datasets page, choose **provenance** beside **info**. That action appears only for a service with a validated generation or maintenance record. Without a button, open `http://localhost:3030/$/dataset-info` directly (adjust host/port for your service). It lists live services even without receipts. Open one to see its recorded inputs and maintenance, or the reason provenance isn't available.
+It shows what was recorded when the data was loaded. It can't tell you whether someone has changed the data since.
 
-Both HTML and JSON require an authenticated Shiro user with the `admin` role. Keep the route behind your admin policy and use TLS outside localhost; enabling it doesn't grant additional SPARQL permissions. **To turn it off**, remove the variable or set it to `false` and recreate the server. The route and stock action disappear; receipts stay on disk.
+## Turn it on
+
+Set `FUSEKI_DATASET_INFO=true` and **recreate** the server container, keeping the same volume, settings and password. A restart isn't enough. You **don't** need to load your data again.
+
+How to do that depends on how you started the server:
+
+- **`docker run`:** stop and remove the old container, then run your original command again with `-e FUSEKI_DATASET_INFO=true` added before the image name. Use the **same volume**, or you'll get an empty server.
+- **Your own Compose file:** add `FUSEKI_DATASET_INFO: "true"` to the server's `environment`, then run `docker compose up -d`.
+- **The [Compose guide](../examples/README.md) in this repository:** run the command below in the terminal you started it from.
+
+```sh
+FUSEKI_DATASET_INFO=true docker compose up -d --wait server
+```
+
+For example, if you followed the [quick start](../README.md#run-the-server), run this in the same terminal. Removing the container is safe, because your data is in the `fuseki-data` volume:
+
+```sh
+docker stop fuseki && docker rm fuseki
+docker run -d --name fuseki -p 127.0.0.1:3030:3030 -e FUSEKI_DATASET_INFO=true \
+  -e ADMIN_PASSWORD -v fuseki-data:/fuseki "$IMAGE"
+```
+
+## Use it
+
+1. Sign in as admin and open the datasets page.
+2. Click **provenance**, next to **info**.
+
+**No provenance button?** That dataset has no valid load record, for example because you created it in the Admin UI. You can still open <http://localhost:3030/$/dataset-info> (change the address to match your server). It lists the running datasets and explains when there's no record.
+
+If your server can be reached from other machines, use HTTPS and make sure your admin rules cover this page.
+
+## Turn it off
+
+Remove the setting, or set it to `false`, and recreate the server. The page disappears. The load records stay on disk.
+
+## More detail
 
 <details>
 <summary>Docker, Compose and custom webapps</summary>

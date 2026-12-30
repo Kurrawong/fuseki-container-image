@@ -1,20 +1,23 @@
 # Choose a dataset template
 
-Copy one of these assemblers if you want a persistent, read-write dataset and don't already have a configuration. Each one defines a service called `myds`.
+These are ready-made settings files for a dataset you can **both query and edit**. Use one if you don't already have your own settings file. New to these words? See the [glossary](../docs/glossary.md).
 
-| You need | Template |
+| What you need | Template |
 | --- | --- |
-| Plain SPARQL and updates | [basic-tdb2.ttl](basic-tdb2.ttl) |
-| Search over labels and descriptions | [full-text-search.ttl](full-text-search.ttl) |
-| GeoSPARQL functions and a spatial index | [geosparql.ttl](geosparql.ttl) |
+| Just storing, querying and editing data | [basic-tdb2.ttl](basic-tdb2.ttl) |
+| Also searching the words in labels and descriptions | [full-text-search.ttl](full-text-search.ttl) |
+| Also searching by location | [geosparql.ttl](geosparql.ttl) |
 | Both kinds of search | [geosparql-full-text-search.ttl](geosparql-full-text-search.ttl) |
 
-For replicated datasets using RDF Delta, use the separate [rdf-delta image](https://github.com/Kurrawong/rdf-delta-container-image). This image doesn't include RDF Delta.
+Need copies of a dataset kept in sync with RDF Delta? This image doesn't include it. Use the [rdf-delta image](https://github.com/Kurrawong/rdf-delta-container-image).
 
 ## Use a template
 
-1. Copy the file to `config.ttl` and replace every `myds` with your dataset name. This changes the service name and the database and index paths together.
-2. Mount the copy outside `/fuseki` and point `ASSEMBLER` at it. With `ADMIN_PASSWORD` exported, start on a new volume:
+**1. Copy the one you want** to a new file called `config.ttl`.
+
+**2. Choose a name.** The templates call the dataset `myds`. Replace **every** `myds` in your copy with your own name. This changes its web address and its folders together.
+
+**3. Start the server.** Set `ADMIN_PASSWORD` first, as in the [quick start](../README.md#run-the-server). Run this from the folder containing `config.ttl`. You must not already have a container called `fuseki`, and the `fuseki-data` volume should be new.
 
 ```sh
 docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
@@ -23,10 +26,20 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
   "${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}"
 ```
 
-To load files first, run the [offline loader](../docs/loader.md) with the same volume, assembler mount and `ASSEMBLER`, then start the server.
+**Want to load files first?** Run the [loader](../docs/loader.md) before you start the server, with the same volume, `config.ttl` mount and `ASSEMBLER` setting.
 
 ## Before you load data
 
-- **Use named graphs.** The templates set `tdb2:unionDefaultGraph true`, so ordinary triple patterns without `GRAPH` match the union of named graphs, not the stored default graph. An unscoped `text:query` can still return matches from the stored default graph. For Turtle and other triple formats, pass `-e GRAPH=https://example.org/my-graph` to the loader, or remove the `tdb2:unionDefaultGraph` line.
-- **Refresh the spatial index after geometry changes.** The text index follows updates made through the server; the saved spatial index doesn't. See [Refresh the spatial index](../docs/spatial-refresh.md).
-- **Moving from an older `full-text-search.ttl`?** Its Lucene index is in the database directory, so changing `text:directory` alone gives you an empty index. Stop the server, back up the volume, then run the loader's `build` with the new assembler and `-e SKIP_LOAD=true` to index the existing data.
+**Put your data in a named graph.** With these templates, a normal query looks in all the **named** graphs and ignores the default graph. If you load plain triples (such as Turtle files) without naming a graph, **your queries won't find them**. Do one of these:
+
+- Add `-e GRAPH=https://example.org/my-graph` when you run the loader.
+- Remove the `tdb2:unionDefaultGraph` line from your copy.
+
+Text searches are an exception: without `GRAPH`, `text:query` can still find matches in the default graph.
+
+**Refresh the location index after you change locations.** The text index keeps up with changes made through the server, but the saved location index doesn't. See [Refresh the spatial index](../docs/spatial-refresh.md).
+
+**Using an older copy of `full-text-search.ttl`?** It kept the text index in the database's own folder. If you only change `text:directory`, you'll get an **empty** index. Instead:
+
+1. Stop the server and back up the volume.
+2. Run the loader's `build` with the new settings file and `-e SKIP_LOAD=true`. This indexes the data you already have.

@@ -1,10 +1,28 @@
 # Load files and serve them with Compose
 
-If your application needs label search or geographic lookups as well as SPARQL, this example builds a park catalogue with Lucene and a saved spatial index. You get a local, authenticated **query-only** service at `/ds/query`. For plain RDF queries you can [load files without a custom assembler](../docs/loader.md); for an empty Admin UI, [start just the server](../README.md#run-the-server).
+This loads your RDF files and starts a password-protected server you can query. It also sets up two kinds of search that a plain load doesn't: **by words** and **by location**.
 
-## Build the catalogue and check it
+Don't need those? [Loading plain RDF files](../docs/loader.md) is simpler. Just want an empty server? [Start here](../README.md#run-the-server).
 
-Run from **`examples/`**, not the repository root, on a Linux host with local rootful Docker, Compose, curl, OpenSSL and port 3030 free. Use a fresh Compose project: the default name is `fuseki-worked`; export `COMPOSE_PROJECT_NAME` with an unused name if it already exists. Both services use the [same assembler](config.ttl) to locate the database and indexes. The loader must finish **before** the server opens them.
+## Load and serve
+
+You need a Linux machine with a normal Docker install (not rootless), Docker Compose, curl and OpenSSL. Port 3030 must be free.
+
+**1. Go to the examples folder.** Everything below runs from there, in one terminal.
+
+```sh
+cd examples
+```
+
+**2. Choose your files.** Give the full path to their folder. User 1000 must be able to read them.
+
+```sh
+export INPUT=/full/path/to/your/rdf
+```
+
+No files yet? Skip this command and you'll get the small [park sample](rdf/).
+
+**3. Load the data, then start the server.** This also makes up a random admin password and a folder to keep the database in.
 
 ```sh
 ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
@@ -13,54 +31,97 @@ if [ "$(id -u)" != 1000 ]; then sudo chown 1000:1000 "$STATE"; fi
 docker compose run --rm loader && docker compose up -d --wait server
 ```
 
-Use a **fresh** state directory for each build. If the build fails, don't serve it; [check the error](../docs/loader-logging.md), fix it and build in a new directory. With the [sample inputs](rdf/), the park description is in the default graph and its status is in the catalogue's named graph. This query should return `"boolean": true`:
+It may ask for your `sudo` password, because the container's user (number 1000) must own the folder. If you already have a Compose project called `fuseki-worked`, first run `export COMPOSE_PROJECT_NAME=` followed by an unused name.
+
+**4. Look at your data.** This makes a shortcut called `query`, then shows ten facts from your database:
 
 ```sh
 query() {
   curl -fsS -u "admin:$ADMIN_PASSWORD" -G http://127.0.0.1:3030/ds/query \
-    -H 'Accept: application/sparql-results+json' --data-urlencode "query=$1"
+    -H 'Accept: text/csv' --data-urlencode "query=$1"
 }
-query 'ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }'
+query 'SELECT ?s ?p ?o ?g WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } } LIMIT 10'
 ```
 
-`docker compose down` stops and removes the server but keeps `$STATE`. To serve it again, reuse the same `STATE`, password and configuration and run `docker compose up -d --wait server` **without** the loader. The temporary host directory is for this exercise; use persistent storage for a deployment.
+You'll probably also see facts you didn't load, with `geosparql` or `rdf-schema` in them. Location search adds these itself, and they're harmless. To check for your own data, [ask about a fact you know is in your files](../docs/loader.md#ask-your-own-questions).
 
-## Optional variations
+New to queries? See [Ask your own questions](../docs/loader.md#ask-your-own-questions). `query` works the same way here.
 
-- **Your own snapshot:** Before building, `export INPUT=/absolute/path/to/rdf` (files readable by UID 1000). Query a fact from that snapshot instead of the park example. The [Compose file](compose.yaml) mounts the input read-only; changing it does not change an already built database.
-- **Your own image or access policy:** Export `IMAGE` before running Compose to use a [local build](../docs/local-quickstarts.md). The [example Shiro policy](shiro.ini) permits anonymous `/$/ping` only. Keep it unless you need [separate reader or writer access](access/README.md); use HTTPS for remote access.
+If the load failed, the server won't start. [Find out why](../docs/loader-logging.md), fix it, then repeat step 3. It starts over with a new database.
 
-<details><summary>Try the sample's label and geometry queries</summary>
+## Search by words or location
 
-While the sample is running, the first query should find `https://example.org/park` by label. The second reads its WKT point from the RDF; it is not a test of the spatial index.
+These searches only work if your data matches the [settings file](config.ttl):
+
+- **Words:** only text in `rdfs:label` is searchable.
+- **Location:** each place needs a `geo:hasGeometry` link to a shape, and the shape needs its position in `geo:asWKT`.
+
+To search by words, put your word where it says `YOUR WORD`:
+
+```sh
+query 'PREFIX text: <http://jena.apache.org/text#> SELECT ?thing WHERE { ?thing text:query "YOUR WORD" }'
+```
+
+For example, with the park sample, the first query below finds the park by the word "Riverside". The second shows the location stored for it:
 
 ```sh
 query 'PREFIX text: <http://jena.apache.org/text#> SELECT ?park WHERE { ?park text:query "Riverside" }'
 query 'PREFIX geo: <http://www.opengis.net/ont/geosparql#> SELECT ?w WHERE { ?park geo:hasGeometry/geo:asWKT ?w }'
 ```
 
-For polygon and combined text/location searches, try the separate [Queensland address sample](../docs/geographic-queries.md).
+[Search by location or words](../docs/geographic-queries.md) shows how to find things in an area or near a point.
 
-</details>
+## Change the settings
 
-<details><summary>Load triples into a named graph instead of the default graph</summary>
+Copy [`config.ttl`](config.ttl), edit the copy, and change the `./config.ttl` line in [`compose.yaml`](compose.yaml) to point to it. The loader and the server then both use it. **Make these changes before you load.** After changing the search settings, build a new database.
 
-Use `GRAPH` if the consumer expects triples in a particular named graph; omit it otherwise. Quads retain their own graphs. In the same shell, stop the sample and build a separate store. The ASK should now find the label in the parks graph.
+| To change | Edit in `config.ttl` |
+| --- | --- |
+| The dataset's name, and so its address | `fuseki:name "ds"`. With the name `parks`, you'd query `/parks/query`. |
+| Which text is searchable | `text:predicate rdfs:label`. For example, use `skos:prefLabel` if that's where your names are, and add its `PREFIX` line at the top. |
+| Where files are kept | `tdb2:location`, `text:directory` and `geo:spatialIndexFile`. Keep all three under `/fuseki`, and keep the text index out of the database's folder. |
+
+Want to edit data through the server, or search several properties at once? Start from a [dataset template](../templates/README.md) instead.
+
+**Your own image:** set `IMAGE`, as shown in [Build the image yourself](../docs/local-quickstarts.md).
+
+**Other people:** the [access rules](shiro.ini) only let in the admin. To let in others, see [Access policies](access/README.md), and use HTTPS if they connect from other machines.
+
+## Stop and restart
+
+`docker compose down` stops the server but keeps your database in the `$STATE` folder. To start again **without reloading**, run this in the same terminal:
 
 ```sh
-docker compose down
-export STATE=$(mktemp -d) INPUT=$(mktemp -d)
-if [ "$(id -u)" != 1000 ]; then sudo chown 1000:1000 "$STATE"; fi
-cp rdf/park.ttl "$INPUT/"; chmod 755 "$INPUT"; chmod 644 "$INPUT/park.ttl"
-docker compose run --rm -e GRAPH=https://example.org/parks loader && docker compose up -d --wait server
-query 'ASK { GRAPH <https://example.org/parks> { ?p ?property "Riverside park" } }'
+docker compose up -d --wait server
+```
+
+The folder is a temporary one, which is fine for trying things out. For real use, set `STATE` to a new, empty permanent folder instead of using `mktemp`.
+
+If your files change, the database doesn't. Repeat step 3 to build a new one.
+
+## Extras
+
+<details><summary>Put the data in a named graph</summary>
+
+Do this if whatever reads your data expects it in a particular named graph. It only affects files of plain triples, such as Turtle; files that already name their graphs keep them.
+
+Add `-e GRAPH=` and your graph's name to the load command in step 3:
+
+```sh
+docker compose run --rm -e GRAPH=https://your.graph/name loader && docker compose up -d --wait server
+```
+
+Then ask for the data using that name:
+
+```sh
+query 'SELECT * WHERE { GRAPH <https://your.graph/name> { ?s ?p ?o } } LIMIT 10'
 ```
 
 </details>
 
-<details><summary>Make a separate index file for an offline check</summary>
+<details><summary>Make an extra spatial index file</summary>
 
-The normal build already creates the configured spatial index. Only use the low-level tool if you want an **additional** file. Stop the server first and choose an unused output filename:
+The normal load already makes a location index. Only do this if you want a **second** one to inspect. It stops the server first. The output filename must not exist yet.
 
 ```sh
 docker compose down &&
@@ -69,6 +130,8 @@ docker compose down &&
     --srs http://www.opengis.net/def/crs/OGC/1.3/CRS84
 ```
 
-`check.index` is not selected by the running configuration. To correct stale query results instead, follow [Refresh the spatial index](../docs/spatial-refresh.md).
+`--dataset` is the database folder from `config.ttl`, and `--srs` is the coordinate system your data uses. CRS84 means ordinary longitude and latitude.
+
+The server won't use `check.index`. If your location searches give old answers, see [Refresh the spatial index](../docs/spatial-refresh.md) instead.
 
 </details>

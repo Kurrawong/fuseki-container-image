@@ -1,12 +1,28 @@
 # Kurrawong Fuseki
 
-This image stores RDF and serves SPARQL queries with Apache Jena Fuseki. Use **serve** (the default) to run the HTTP server, or **build** to load RDF files into a new TDB2 database and exit. Loading is a one-off job, not part of every server start.
+This is a Docker image for running [Apache Jena Fuseki](https://jena.apache.org/documentation/fuseki2/), a database server for RDF data. You put RDF in, then ask it questions using SPARQL.
+
+New to these words? See the [plain-English glossary](docs/glossary.md).
+
+The image does two jobs:
+
+- **serve** runs the database server. This is what happens if you don't ask for anything else.
+- **build** loads RDF files into a new database, then exits. You do this once, not every time the server starts.
+
+## Where do I start?
+
+| I want to… | Go to |
+| --- | --- |
+| Get an empty server running and look around | [Run the server](#run-the-server), just below |
+| Load my RDF files and query them | [Load RDF files](docs/loader.md) |
+| Load files and also search by words or location | [Load and serve with Compose](examples/README.md) |
+| Set up a dataset I can also edit | [Dataset templates](templates/README.md) |
 
 ## Run the server
 
-If you want to create and manage datasets in the Admin UI, start just the server. On a fresh volume, expect to sign in and see **no datasets yet**. If you already have RDF files and want a populated query endpoint instead, skip this step and [load them first](docs/loader.md).
+You need Docker and OpenSSL. Port 3030 must be free, and you must not already have a container called `fuseki` or a volume called `fuseki-data`.
 
-Use Docker, OpenSSL, a free port 3030 and unused names `fuseki` and `fuseki-data` for this example. Use the release image if available, or set `IMAGE` to a [local build](docs/local-quickstarts.md).
+**1. Start it.** Paste this into a terminal. It makes up a random password, creates a place to keep your data, and starts the server.
 
 ```sh
 IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
@@ -16,23 +32,39 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
   -e ADMIN_PASSWORD -v fuseki-data:/fuseki "$IMAGE"
 ```
 
-Open <http://localhost:3030/> and sign in as `admin`. To retrieve the generated password in the same shell, use `printf '%s\n' "$ADMIN_PASSWORD"` and save it privately. Only the health check is anonymous. Keep the port local; use HTTPS and review access rules before allowing remote clients.
+If Docker can't download the image, [build it yourself](docs/local-quickstarts.md) first.
 
-Stop with `docker stop fuseki`; resume with `docker start fuseki`. The volume keeps disk datasets and configuration. You do **not** need to run the loader to restart Fuseki.
+**2. Get your password.** In the same terminal, run this and save the result somewhere safe:
 
-## Load your own data
+```sh
+printf '%s\n' "$ADMIN_PASSWORD"
+```
 
-[Load RDF files and check a known answer](docs/loader.md) for a query-only `/ds/query` service on fresh storage. If you need label search or a saved spatial index, use the [indexed Compose example](examples/README.md) instead. Both workflows build offline, then serve the **same** storage; neither appends to a running database.
+**3. Sign in.** Open <http://localhost:3030/>. The username is `admin`.
 
-## Other workflows, only if you need them
+You should see **no datasets yet**. That's correct: the server is new and empty. You can create datasets from this page.
 
-| If you need to… | Start here |
+**Stopping and starting.** Your data is kept in the `fuseki-data` volume, so it survives a restart. You don't need to load it again.
+
+```sh
+docker stop fuseki     # stop
+docker start fuseki    # start again
+```
+
+**Before you let other computers connect:** these commands only accept connections from your own machine. Set up HTTPS and check [who can do what](examples/access/README.md) before you change that.
+
+## More guides
+
+Most people won't need these on day one.
+
+| I want to… | Go to |
 | --- | --- |
-| Change how Fuseki finds services, or give callers different rights | [Runtime settings](docs/runtime.md) · [Worked access policies](examples/access/README.md) |
-| Configure a read-write dataset, with or without text and spatial search | [Dataset templates](templates/README.md) |
-| See which inputs produced the running dataset | [Read-only admin provenance view](docs/dataset-info.md) |
-| Diagnose an offline build that failed or appears stalled | [Loader events and diagnostics](docs/loader-logging.md) |
-| Try a polygon or text-and-location query with known results | [Queensland address sample](docs/geographic-queries.md) |
-| Check spatial results after geometry edits | [Verify and refresh the spatial index](docs/spatial-refresh.md) |
-| Replace a read-only snapshot on a schedule and keep a rollback target | [Single-VM systemd example](examples/systemd/README.md) |
-| Move an existing deployment or test an image change | [6.4.0-0 upgrade guide](docs/releases/6.4.0-0.md) · [Image verification](docs/ci.md) |
+| Change server settings, passwords or memory | [Configure the server](docs/runtime.md) |
+| Give different people different access | [Access policies](examples/access/README.md) |
+| Write a location or word search | [Search by location or words](docs/geographic-queries.md) |
+| Fix location searches that miss recent changes | [Refresh the spatial index](docs/spatial-refresh.md) |
+| Find out why a load failed or seems stuck | [Build logs](docs/loader-logging.md) |
+| See which files a dataset was built from | [Dataset provenance page](docs/dataset-info.md) |
+| Reload data on a schedule, with a way back | [Scheduled reloads on a Linux VM](examples/systemd/README.md) |
+| Upgrade from an older version (**6.4.0 fixes security problems, so do this soon**) | [6.4.0-0 upgrade guide](docs/releases/6.4.0-0.md) |
+| Test a change to this image | [Verify an image](docs/ci.md) |

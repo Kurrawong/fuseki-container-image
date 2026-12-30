@@ -1,18 +1,28 @@
 # Team: a private shared notebook
 
-Use this when teammates trust each other to edit **all** the RDF, but only the operator should create or delete services. You'll replace a named graph as a member, read it back and confirm the same account cannot administer Fuseki. If some teammates must not write, use the [editorial policy](../editorial/README.md) instead.
+Choose this when everyone on the team can be trusted to edit **all** the data, but only the admin should manage the server. If some people should only read, use [editorial](../editorial/README.md) instead.
 
-[Start with `SITE=team`](../README.md); no seed build is needed. [Assembler](site.ttl) · [Shiro policy](shiro.ini).
+First, [set up and start the example](../README.md) with `SITE=team`. Then come back here.
 
-| Path | Operation | Access |
+The name `team` and the `example.org` addresses are only examples. To use your own, see [Use it for your own data](../README.md#4-use-it-for-your-own-data).
+
+## Who can do what
+
+| Address | What it's for | Who can use it |
 |---|---|---|
-| `/team/query` | SPARQL query (GET or POST) | Member or admin |
-| `/team/update` | SPARQL update (POST) | Member or admin |
-| `/team/data?graph=…` or `?default` | Graph Store Protocol (GSP): fetch, append, replace or delete a graph | Member or admin |
+| `/team/query` | Asking questions (SPARQL query) | Members and admin |
+| `/team/update` | Changing data (SPARQL update) | Members and admin |
+| `/team/data?graph=…` or `?default` | Fetching, adding to, replacing or deleting a whole graph | Members and admin |
 | `/$/ping` | Health check | Anyone |
-| Remaining paths, including `/$/datasets` | Administration / fallback | Admin only |
+| Everything else, including `/$/datasets` | Managing the server | Admin only |
 
-On this **disposable** service, put an observation into a named graph, then read it two ways. `PUT` replaces the **whole** selected graph:
+These rules cover the whole dataset. **Any member can read and delete anything in it**; you can't protect single graphs this way.
+
+## Check what a member can do
+
+This saves a fact, asks for it back, then downloads the graph. The second command should answer `true`.
+
+**Careful:** `PUT` replaces the **whole** graph. Only try this on your test server.
 
 ```bash
 as member -f -X PUT -H 'Content-Type: text/turtle' \
@@ -24,10 +34,17 @@ as member -f -G "$BASE/team/query" --data-urlencode \
 as member -f -H 'Accept: text/turtle' "$BASE/team/data?graph=https://example.org/survey"
 ```
 
+To add data without replacing the graph, use `POST` instead of `PUT`, or send a SPARQL update to `/team/update`.
+
+## Check what's blocked
+
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' -G "$BASE/team/query" --data-urlencode 'query=ASK {}'  # 401
 as member -o /dev/null -w '%{http_code}\n' "$BASE/\$/datasets"  # 403
 as admin -f "$BASE/\$/datasets"                                # lists /team
 ```
 
-For a selective edit, append with `POST` and Turtle, or send a SPARQL update to `/team/update`. This is not a per-graph access policy: any member can query other graphs and remove their data.
+- **401** means "sign in first": strangers can't query.
+- **403** means "you're signed in, but not allowed": members can't manage the server.
+
+Files: [what the server can do](site.ttl) · [who can do it](shiro.ini)

@@ -1,10 +1,35 @@
-# Recording a build
+# Find out why a build failed
 
-If you operate a batch job, capture the loader's events so you can tell **which stage failed and whether this run finished**, even after Docker removes the container. For a one-off [local load](loader.md), watch the attached output and check the exit code; no logging setup or collector is required. These are loader events, not HTTP server logs.
+**Loading files by hand?** Just read the messages on screen. The last ones say which step failed (`stage`) and why (`reason`). You don't need to set anything up.
 
-## Capture one run
+**Running builds automatically?** Save the messages, as shown below, so you can still read them after Docker removes the container.
 
-`build` and `load` send JSON Lines to stdout and diagnostics to stderr. Run attached **without `-t`** to keep them separate. In the [stock load workflow](loader.md), use this **instead of** the normal build command: `BASE` must be the fresh volume, `INPUT` the absolute input directory and `IMAGE` the chosen image. For a site-defined store, include its usual assembler mount and `ASSEMBLER` too. The subshell returns the loader's status without closing an interactive shell:
+This guide covers the loader only, not the server's logs.
+
+## Common reasons
+
+| Reason | What it means | What to do |
+| --- | --- | --- |
+| `no_supported_inputs` | It found no RDF files | Check the folder path and [file types](loader.md#build-the-database-then-query-it) |
+| `input_unreadable` | A file couldn't be read | Check the file is intact and user 1000 can read it |
+| `riot_failed` | The RDF reader failed, usually because of a mistake in a file | Run again with `-e BUILD_DIAGNOSTICS=raw` to see its messages |
+| `nul_byte` | A file contains NUL bytes, so it may be damaged | Get a fresh copy of the file |
+| `store_not_empty` | There's already a database there, and a load can't add to it | Load into a new, empty volume or folder |
+| `base_busy` | Something else, such as a running server, is using this database | Stop the server or other build first |
+| `text_index_colocated` | The text index is set to use the database's own folder | [Give it its own folder](loader.md#text-index) |
+
+**Careful with `raw`:** its output can include pieces of your data, file paths and passwords. Don't share it without checking it.
+
+The full list is under "Event schema, stages, and examples" below. After any failure, fix the cause and start again with a **new, empty** volume or folder. Don't reuse the one from the failed attempt.
+
+## Save the messages from a build
+
+The loader writes two kinds of output:
+
+- **Events** (stdout): one JSON object per line, for programs to read.
+- **Diagnostics** (stderr): short messages for people.
+
+Use this **instead of** the build command in the [loading guide](loader.md). First set `BASE` to a new, empty volume, `INPUT` to the full path of your files, and `IMAGE` to the image. If you use your own assembler, add its mount and `ASSEMBLER` setting too. Don't add `-t` to `docker run`, because it mixes the two outputs together.
 
 ```sh
 (
@@ -20,7 +45,15 @@ If you operate a batch job, capture the loader's events so you can tell **which 
 )
 ```
 
-**Success:** exit 0 and a final `run_finished` with `outcome:"success"`. Its `run_id` matches the generation or maintenance receipt. **Failure:** inspect the final `stage` and `reason`; do not promote the build. If the terminal event is missing, check the job supervisor—never infer success from an older receipt. Use `tail -F path/to/events.jsonl` for live progress.
+This makes a `build-log.…` folder with `events.jsonl`, `diagnostics.log` and `exit-code`. To watch a build as it runs, use `tail -F` on `events.jsonl` from another terminal.
+
+## Did it work?
+
+- **Yes,** if the exit code is 0 **and** the last event is `run_finished` with `"outcome":"success"`. Its `run_id` matches the one in the database's receipt.
+- **No,** if either is different. Look at `stage` and `reason` in the last event, and don't use the database.
+- **The last event isn't `run_finished`:** the build was probably cut off, for example by running out of memory. Check Docker or whatever started it. Don't rely on a receipt from an earlier run.
+
+## More detail
 
 <details><summary>Event schema, stages, and examples</summary>
 

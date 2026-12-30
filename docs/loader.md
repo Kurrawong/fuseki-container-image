@@ -1,10 +1,28 @@
 # Load RDF files into a database
 
-If you publish RDF from files, use `build` to turn one input snapshot into a persistent database before anyone queries it. On a fresh stock base, the loader also registers a **query-only** service; no custom assembler, admin login or index flags are needed for the build. Skip it to [start a blank server](../README.md#run-the-server) or restart an existing store. **Never use this as an append or refresh command against a live database.**
+This guide turns a folder of RDF files into a database, then starts a server so you can query it. It takes two steps: **build** the database, then **serve** it.
 
-## Build once, then query the same volume
+**This is only for making a new database.** You can't use it to add files to an existing one, and you must never run it on a database a server is using. To load changed files, build a new database.
 
-From the repository root, use Docker, OpenSSL and curl. This uses the [park sample](../examples/rdf); to load your own files, set `INPUT` to their absolute directory, readable by UID 1000. Set `IMAGE` to a [local build](local-quickstarts.md) if not using the release tag.
+Want an empty server instead? [Start here](../README.md#run-the-server).
+
+## Build the database, then query it
+
+You need Docker, OpenSSL and curl. Run these from the top folder of this repository, in one terminal.
+
+**1. Choose your files.** Put them in one folder and give its **full path**:
+
+```sh
+export INPUT=/full/path/to/your/rdf
+```
+
+No files yet? Skip this command and you'll get the small [park sample](../examples/rdf) from this repository.
+
+The container runs as user number 1000, so that user must be able to read the files. It accepts `.ttl`, `.nt`, `.nq`, `.trig` and `.rdf` files, and the same files compressed with gzip (`.gz`). It also looks in subfolders, and ignores other kinds of file.
+
+If you [built your own image](local-quickstarts.md), set `IMAGE` as well.
+
+**2. Build and start.** This loads your files into a new database, makes up a random admin password, and starts the server if the load worked.
 
 ```sh
 IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
@@ -16,29 +34,82 @@ docker run --rm --no-healthcheck -v "$BASE:/fuseki" \
   SERVER=$(docker run -d -p 127.0.0.1::3030 -v "$BASE:/fuseki" -e ADMIN_PASSWORD "$IMAGE")
 ```
 
-A successful load exits zero and writes `generation.json` under `/fuseki/databases/ds`. The server discovers the generated `configuration/ds.ttl`. Once it starts, check the **data**, not just `/$/ping`. This ASK should return `"boolean": true` for the sample; substitute a fact from your own snapshot otherwise.
+You'll see many lines of JSON. That's normal. The last one should include `"outcome":"success"`.
+
+**3. Look at your data.** This makes a shortcut called `query`, then shows ten facts from your database. It works with any data.
 
 ```sh
 URL=http://$(docker port "$SERVER" 3030/tcp)
-curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -G -u "admin:$ADMIN_PASSWORD" \
-  -H 'Accept: application/sparql-results+json' "$URL/ds/query" \
-  --data-urlencode 'query=ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }'
+query() {
+  curl -fsS --retry 30 --retry-delay 1 --retry-all-errors -G -u "admin:$ADMIN_PASSWORD" \
+    -H 'Accept: text/csv' "$URL/ds/query" --data-urlencode "query=$1"
+}
+query 'SELECT ?s ?p ?o ?g WHERE { { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } } } LIMIT 10'
 ```
 
-Stop with `docker stop "$SERVER"`; restarting the container does not reload the files (look up its port again). If the build fails, **do not serve the output**. Read the [build diagnostics](loader-logging.md) and retry with fresh database **and index** paths, not a partially built store.
+Each row is one fact: `s` is the thing, `p` is the property and `o` is the value. `g` is the named graph it's in, or empty if it's in the default graph.
 
-## When the defaults don't fit
+A few `Connection reset by peer` messages first are normal: the server is still starting, and the command keeps trying.
 
-- For a different service name, Lucene label search or a saved spatial index, follow the [Compose example](../examples/README.md). It passes the same explicit `ASSEMBLER` for build and serve so both open the same files. `DATASET` alone does not publish a service. [When the default registration applies](runtime.md).
-- To replace a snapshot while readers use the old one, build a **separate generation**. The [VM example](../examples/systemd/README.md) also schedules the build and checks a query at cutover.
-- To change where triples land, set `GRAPH` to the graph your consumer queries. Leave it unset for the default graph; quads already name their own graphs.
-- Leave the `phased` loader and automatic worker count alone for a first build. If bulk load time is a problem, compare `USE_XLOADER` or a different worker count on representative inputs and storage; the image does not establish a universally faster setting.
+## Ask your own questions
 
-<details><summary>Choose inputs, graphs, indexes and other loader options</summary>
+Put any SPARQL query inside `query '…'`. **Where your data is stored changes how you ask for it:**
 
-## Environment contract
+| Your data is in | Write |
+| --- | --- |
+| The default graph (`g` was empty) | `{ ?s ?p ?o }` |
+| Any named graph | `{ GRAPH ?g { ?s ?p ?o } }` |
+| One particular named graph | `{ GRAPH <https://your.graph/name> { ?s ?p ?o } }` |
 
-`build` takes no positional arguments. Boolean options accept `1/0`, `true/false`, `yes/no` (case insensitive); unset/empty uses the default.
+If a query runs but finds nothing, looking in the wrong graph is a common reason.
+
+**It's worth checking a fact you know is in your files.** An `ASK` query answers true or false. For example, the park sample says, in a named graph, that the park is open. This should answer `true`:
+
+```sh
+query 'ASK { GRAPH <https://example.org/catalog> { <https://example.org/park> <https://example.org/status> "open" } }'
+```
+
+For your own data, swap in your own graph, thing, property and value.
+
+**To use it from an application,** send queries to `/ds/query` on the address in `$URL`, signing in as `admin`. This address is **read-only**. `ds` is just the default name for the dataset.
+
+## If the build fails
+
+[Find out what went wrong](loader-logging.md), fix it, then run step 2 again. It starts over with a new database, so nothing from the failed attempt is reused.
+
+By default, **one bad file stops the whole load**. To load the good files and get a list of the bad ones, use `BAD_INPUTS=skip` (see [the options](#options)).
+
+## Stop, restart or delete
+
+`docker stop "$SERVER"` stops the server and `docker start "$SERVER"` starts it again. Your data stays put, so **don't run the build again**. The port can change after a restart, so run the `URL=` line from step 3 again.
+
+To **permanently delete** the server and its database:
+
+```sh
+docker stop "$SERVER"
+docker rm "$SERVER"
+docker volume rm "$BASE"
+```
+
+## When you need something different
+
+| I want to… | Do this |
+| --- | --- |
+| Search by words or location, or change the name `ds` | Use your own settings file, as in [Load and serve with Compose](../examples/README.md). |
+| Edit the data through the server | Start from a [dataset template](../templates/README.md). |
+| Replace the data while people keep using the old version | Build a separate database. The [Linux VM guide](../examples/systemd/README.md) does this on a schedule. |
+| Put the data in a named graph | Add `-e GRAPH=https://your.graph/name` to the build. Files that already name their graphs keep them. |
+| Make loading faster | Start with the defaults. If it's too slow, time `USE_XLOADER` or other `THREADS` values on your own data. Neither is always faster. |
+
+Setting `DATASET` changes where the database is saved, but doesn't tell the server to use it. See [how the server finds databases](runtime.md).
+
+## Options
+
+Add options to the `docker run … build` command, before the image name. For example: `-e BAD_INPUTS=skip`.
+
+<details><summary>All loader options</summary>
+
+`build` has no other arguments. For on/off options you can use `1/0`, `true/false` or `yes/no`. Leaving one empty gives you the default.
 
 | Variable | Meaning and default |
 | --- | --- |
@@ -64,53 +135,104 @@ Stop with `docker stop "$SERVER"`; restarting the container does not reload the 
 
 </details>
 
-<details><summary>How input and configuration checks work</summary>
+<details><summary>How files are checked before loading</summary>
 
 ## Validation, indexing and recovery
 
-ARQ reads RDF properties, not text patterns. Use one typed `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a disk `tdb2:location`. A Fuseki service can point at it through `text:dataset` and `geosparql:dataset` wrappers. Multiple stores, text/geo configurations of the same kind, ambiguous paths and broken/cyclic wrapper chains are rejected, even with a dataset override. Use local, self-contained trusted assemblers. Relative filename **literals** use the process working directory (the assembler's directory, see `ASSEMBLER`); relative **IRIs** resolve per RDF base rules. Use absolute paths if moving the assembler. Give `text:entityMap` a named IRI, not an anonymous node, for Jena's textindexer.
+The loader checks every file **before** it loads anything. For each one, it:
 
-By default each worker decompresses and scans the **whole decoded byte stream** for NUL, then runs RIOT in strict, checked streaming mode. The checks can be disabled independently; neither option bypasses decompression or makes malformed RDF syntax loadable. Relative input IRIs use the original input file URI. Only private, normalized snapshots are loaded. Original paths (including spaces, quotes or newlines) are never evaluated by a shell. By default a decoding, syntax or other preflight failure aborts before any triples are loaded; the entrypoint may already have marked a fresh base for server configuration. An ordinary load requires an absent or empty dataset; no implicit overwrite, recursive chmod/chown, or append.
+1. Decompresses the file if needed.
+2. Looks through all of it for NUL bytes, which are a common sign of a damaged file.
+3. Reads it with Jena's RIOT tool, using strict checks.
+4. Writes a clean private copy, which is what gets loaded.
 
-With `BAD_INPUTS=skip`, a rejected file contributes **no triples**, even if parsing failed after a valid prefix. Parser warnings that would not fail the default build are not rejections. Each rejection emits an `input_rejected` warning, and a successful partial build emits `completed_with_skips`. If every file is rejected, the build fails with `all_inputs_rejected` before loading. Discovery, filesystem, tool, and later-stage failures remain fatal.
+You can turn off step 2 or the strict checks in step 3. Broken RDF still won't load. Relative IRIs in a file are worked out from the original file's location. Unusual filenames, including ones with spaces or quotes, are safe.
 
-If anything is rejected, look for `$FUSEKI_BASE/input-rejections-<run_id>.jsonl` (normally under `/fuseki`), even on a failed run. The owner-only report lists the container source path, discovery ordinal and reason for each observed rejection. A failed run may stop before all files are checked. A successful partial build also records `rejected_input_count` and `rejected_input_report` in `generation.json`; its input manifest includes accepted files only. Alert on `completed_with_skips` and decide whether to promote the partial dataset. To recover omitted data, fix the listed sources and rebuild with the full input set in a fresh dataset, rather than appending to the partial one. Archive or remove the report as appropriate; it contains source paths.
+A normal load needs a database folder that's missing or empty. The loader never overwrites or adds to a database, and never changes file ownership or permissions for you.
+
+### Skipping bad files
+
+With `BAD_INPUTS=skip`:
+
+- A bad file is left out **completely**, even if its first part was fine.
+- Warnings that wouldn't stop a normal build don't count as bad.
+- If every file is bad, the build fails with `all_inputs_rejected`.
+- Other problems, such as a full disk, still stop the build.
+
+Each bad file produces an `input_rejected` event. If the build then succeeds, it also produces `completed_with_skips`. **Watch for that event, and decide whether an incomplete database is good enough to use.**
+
+The list of bad files is in `$FUSEKI_BASE/input-rejections-<run_id>.jsonl`, normally under `/fuseki`. It gives each file's path in the container, its number and the reason. You get this list even if the build fails, but a failed build may not have checked every file. Only the owner can read it, because it contains file paths. Archive or delete it when you're done.
+
+A successful build also records `rejected_input_count` and `rejected_input_report` in `generation.json`. Its list of inputs includes only the files that were loaded.
+
+To get the missing data in, fix the files and build a **new** database from the full set.
+
+### Rules for the settings file (assembler)
+
+- Describe exactly one database: one `tdb2:DatasetTDB2` (or `tdb2:DatasetTDB`) with a `tdb2:location` on disk.
+- You can wrap it for text search (`text:dataset`) and location search (`geosparql:dataset`), once each.
+- Several databases, unclear paths, or wrappers that are broken or loop back on themselves are refused, even if you set `DATASET`.
+- Use a local file you trust that doesn't depend on other files.
+- Use full paths if you might move the file. A relative path written as text starts from the assembler's folder when you set `ASSEMBLER`. A relative IRI follows RDF's own base rules.
+- Give `text:entityMap` a named IRI, not a blank node. Jena's text indexer needs it.
 
 </details>
 
-<details><summary>Rebuild indexes or statistics on a stopped store</summary>
+<details><summary>Rebuild indexes or statistics without reloading</summary>
 
-Use maintenance only when you need derived files **without reloading RDF**. Stop the server and take a coherent backup first. For example, to generate just optimizer statistics on the **stopped** stock volume from the walkthrough, reuse its image and base. An explicitly configured service needs its original assembler and mounts too.
+Use this when the data is fine but you need to rebuild something made from it. **Stop the server and make a backup first.**
+
+This example rebuilds only the query statistics for the database you made above. If your server uses its own assembler, add the same assembler and mounts here.
 
 ```sh
 docker run --rm --no-healthcheck -v "${BASE:?}:/fuseki" \
   -e SKIP_LOAD=true -e STATS=true -e TEXT=false -e SPATIAL=false "${IMAGE:?}" build
 ```
 
-Expect a new `stats.opt` and `maintenance-UUID.json`, not a new generation. `SKIP_LOAD` skips input processing, **not** configured index stages; disable the ones you don't want.
+You should get a new `stats.opt` and a `maintenance-UUID.json` receipt. `SKIP_LOAD` skips only the loading. Any text or location index in your settings is still rebuilt unless you turn it off, as this example does.
 
-**Text-only maintenance on a GeoSPARQL dataset:** `TEXT=true SPATIAL=false` disables the loader's spatial rebuild stage, but `textindexer` still reads the original assembler. If `text:TextDataset` wraps `geo:GeosparqlDataset`, Jena initializes GeoSPARQL, runs any configured inference or default-geometry processing, and can create a missing spatial index file without recording it in the receipt. An existing spatial index isn't rebuilt. To avoid GeoSPARQL initialization during text-only indexing, put `text:TextDataset` inside `geo:GeosparqlDataset` instead. Keep the configured spatial index path separate from the Lucene directory even for text-only runs. When both stages are enabled, the loader runs text indexing first and then builds the final spatial index from the resulting store.
+Always run this through the image's normal entrypoint, which [stops two programs using the database at once](runtime.md#store-ownership).
 
-For an intentional index rebuild, keep the image entrypoint for [store locking and JVM defaults](runtime.md):
+### Text index
 
-- **Text index in its own directory:** the loader moves its previously marked index to `INDEX.before-UUID` and retains it. If rebuilding fails, keep the server stopped, move the incomplete replacement aside, then restore that backup. For an unmanaged index, move the old index aside yourself **before** rebuilding.
-- **`text_index_colocated`:** the [loader](../docker/loader/build.py) refuses a Lucene directory equal to the database directory or one of its parents before loading. Copies of the [full-text template](../templates/full-text-search.ttl) made before 6.4.0-0 use `/fuseki/databases/myds` for both. In a copy of the assembler, give Lucene its own directory (e.g. `/fuseki/lucene-myds`) and use that file for both build and serve. **Never rename or clear the TDB2 directory** to refresh Lucene.
-- **Spatial index:** maintenance builds the replacement in a temporary sibling directory; replacing an existing file requires a `.index` filename. For spatial-only maintenance, including cold-copy recovery, follow [Refresh the spatial index](spatial-refresh.md).
+- The loader renames its old index to `INDEX.before-UUID` and keeps it. If the rebuild fails, leave the server stopped, move the incomplete index aside and put the old one back.
+- If the loader didn't make the old index, move it aside yourself **before** you start.
+- `text_index_colocated` means the text index is set to use the database's own folder, or a folder above it. [The loader](../docker/loader/build.py) refuses this. Copies of the [full-text template](../templates/full-text-search.ttl) made before 6.4.0-0 have this problem: they use `/fuseki/databases/myds` for both. In a copy of the file, give the text index its own folder, such as `/fuseki/lucene-myds`, and use that copy for both build and serve. **Never rename or empty the database folder** to refresh a text index.
 
-The image does not remove backups, switch your mounts back, or restart the service on failure.
+### Location (spatial) index
+
+- The loader builds the new index separately, then swaps it in. To replace an existing file, its name must end in `.index`.
+- To rebuild only this index, follow [Refresh the spatial index](spatial-refresh.md).
+
+### Rebuilding only the text index when you also have location search
+
+`TEXT=true SPATIAL=false` turns off the location rebuild, but the text indexer still reads your whole assembler. If `text:TextDataset` wraps `geo:GeosparqlDataset`, Jena still starts GeoSPARQL. It runs any inference or default-geometry work you've set up, and can create a missing location index that the receipt won't mention. It won't rebuild an existing one. To avoid this, put `text:TextDataset` **inside** `geo:GeosparqlDataset`.
+
+Keep the two indexes in separate places, even for text-only runs. If you rebuild both, text goes first and the location index is built from the result.
+
+The image won't delete backups, change your mounts back or restart your server if something fails.
 
 </details>
 
-<details><summary>What the run receipt records and what to back up</summary>
+<details><summary>Receipts: what was loaded, and what to back up</summary>
 
-If you need to identify a release or audit its inputs, start with `$DATASET/generation.json`, the completion marker. It records the run UUID, UTC completion time, effective dataset, assembler path and SHA-256, graph, loader mode/threads, index settings and version information. Fresh builds use `receipt_version: 2`: `input_count`, `total_decoded_bytes`, `input_preview` and `input_manifest: "generation-inputs.jsonl"` replace the old inline `inputs` array.
+A successful load writes two files in the database folder (`$DATASET`):
 
-For full provenance, read `$DATASET/generation-inputs.jsonl` one JSON object per line. Rows are in discovery order (sorted source paths): `input_id` starts at 1, `source` is the original path, `syntax` is its RDF format, and `decoded_bytes` and `sha256_decoded` describe the source after optional gzip decompression, **before** RIOT normalization or graph rewriting. The preview is the first rows, stopping before either 32 rows or 64 KiB would be exceeded (sum of compact, ASCII-escaped JSON row sizes, excluding newlines). Do not treat the preview as the full list unless its length matches `input_count`.
+| File | What's in it |
+| --- | --- |
+| `generation.json` | The receipt, written last. It has the run ID, finish time (UTC), settings, versions, and a hash of the assembler. |
+| `generation-inputs.jsonl` | The full list of files loaded, one JSON object per line. |
 
-After scratch cleanup the loader installs the manifest, then the marker, each by atomic replacement. A handled failure installing the marker or registering the service rolls back newly published provenance. A crash between replacements can leave a manifest without a marker: it is **not** proof of completion. Check the run's exit status before promotion. Successful maintenance writes a separate v1 `maintenance-UUID.json` and leaves both generation files unchanged. Existing v1 and unversioned generations keep their inline `inputs`.
+**Check that the build command succeeded (exit code 0) before you use a database.** A crash at the wrong moment can leave the list without the receipt, and the list alone doesn't prove the load finished. If the loader itself hits an error while writing the receipt or registering the service, it removes the new files.
 
-For snapshots, copy the **whole stopped database** and any external indexes/assembler, not just the receipts. Pin the image digest separately for deployment provenance.
+**In `generation.json`:** `receipt_version` is `2` for new loads. `input_count` and `total_decoded_bytes` give the totals. `input_manifest` names the full list. `input_preview` shows only the first files, up to 32 rows or 64 KiB (counted as compact JSON, without line breaks), so don't treat it as the full list unless its length matches `input_count`.
+
+**In `generation-inputs.jsonl`:** files are sorted by path. `input_id` counts from 1, `source` is the original path and `syntax` is the file format. `decoded_bytes` and `sha256_decoded` describe the file after decompression, but **before** the loader cleaned it up or changed its graph.
+
+Maintenance runs write their own `maintenance-UUID.json` (version 1) and leave these two files alone. Older receipts, version 1 or with no version, list their files in `inputs` instead.
+
+**To make a backup,** stop the server and copy the **whole database**, plus any indexes stored elsewhere and the assembler. The receipts alone aren't a backup. Note the exact image digest too.
 
 </details>
 
-For development tests, see [image verification](ci.md).
+Working on the loader itself? See [Verify an image](ci.md).
