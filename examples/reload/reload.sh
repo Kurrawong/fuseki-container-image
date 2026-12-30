@@ -91,7 +91,8 @@ tidy_up() {
 # ------------------------------------------------------------- The reload ---
 
 # Only run one reload at a time. If another is running, wait for it to finish.
-exec 9>"${TMPDIR:-/tmp}/$NAME-reload.lock"
+# This locks the script itself, so it works whoever runs it.
+exec 9<"$(realpath "$0")"
 flock 9
 
 # Each reload gets its own volume, named after the time, so it can't affect the

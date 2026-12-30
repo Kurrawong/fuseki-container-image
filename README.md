@@ -36,6 +36,7 @@ Your data is kept in the `fuseki-data` volume, even if you remove the container.
 | Load a folder of files | [Load RDF files](docs/loader.md) |
 | Search text or by location | [Dataset templates](templates/README.md) |
 | Change the password, memory or time limit | [Settings](docs/runtime.md) |
+| Keep the server running, even after a restart | [Run it with systemd](docs/runtime.md#keep-it-running-with-systemd) |
 | Use Docker Compose | [Compose example](examples/README.md) |
 | Let other people in | [Access rules](examples/access/README.md) |
 | Reload data automatically | [Automatic reloads](examples/reload/README.md) |

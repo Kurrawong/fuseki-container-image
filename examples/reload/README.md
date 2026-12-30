@@ -49,33 +49,82 @@ Every option below runs the same script. The examples assume you've copied this 
 Try this first, to make sure it works:
 
 ```sh
-ADMIN_PASSWORD=your-password /opt/fuseki-reload/reload.sh
+sudo ADMIN_PASSWORD=your-password /opt/fuseki-reload/reload.sh
 ```
 
 ### On a schedule
 
-Use `cron`, which comes with most Linux servers. Run `crontab -e` and add:
+Use a systemd timer. It needs two files: one says what to run, and the other says when.
 
-```cron
-ADMIN_PASSWORD=your-password
+**1. What to run:** `/etc/systemd/system/fuseki-reload.service`
 
-# minute hour day month weekday   command
-# This means 03:00 every day. The output goes to a log file, so you can see what happened.
-0 3 * * *   /opt/fuseki-reload/reload.sh >> "$HOME/fuseki-reload.log" 2>&1
+```ini
+[Unit]
+Description=Reload the data in Fuseki
+# The script needs Docker.
+Wants=docker.service
+After=docker.service
+
+[Service]
+# This runs once and finishes, unlike a server that stays on.
+Type=oneshot
+ExecStart=/opt/fuseki-reload/reload.sh
+# A private file with your settings, one on each line, such as ADMIN_PASSWORD=...
+EnvironmentFile=/etc/fuseki-reload.env
 ```
+
+**2. When to run it:** `/etc/systemd/system/fuseki-reload.timer`
+
+```ini
+[Unit]
+Description=Reload the data in Fuseki every night
+
+[Timer]
+# Every day at 03:00. For Sundays only, use: Sun *-*-* 03:00:00
+OnCalendar=*-*-* 03:00:00
+# If the computer was off at 03:00, run it when it's next on.
+Persistent=true
+
+[Install]
+# Start the timer when the computer starts.
+WantedBy=timers.target
+```
+
+**3. Add your password** to `/etc/fuseki-reload.env`, as `ADMIN_PASSWORD=your-password`. Then make the file private and turn the timer on:
+
+```sh
+sudo chmod 600 /etc/fuseki-reload.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now fuseki-reload.timer
+```
+
+| To… | Run |
+| --- | --- |
+| See when it runs next | `systemctl list-timers fuseki-reload.timer` |
+| Reload now | `sudo systemctl start fuseki-reload` |
+| See what happened | `journalctl -u fuseki-reload` |
 
 ### When the files change
 
-**[reload-if-changed.sh](reload-if-changed.sh)** looks at the files and only reloads if they're different from last time. Have `cron` run it every five minutes:
+**[reload-if-changed.sh](reload-if-changed.sh)** looks at the files and only reloads if they're different from last time. Set it up like the schedule above, with two changes.
 
-```cron
-ADMIN_PASSWORD=your-password
-MEMORY=/home/you/.fuseki-reload
+In `fuseki-reload.service`, run this script instead:
 
-*/5 * * * *   /opt/fuseki-reload/reload-if-changed.sh >> "$HOME/fuseki-reload.log" 2>&1
+```ini
+ExecStart=/opt/fuseki-reload/reload-if-changed.sh
 ```
 
-It waits until the files have stopped changing, so new data takes 5 to 10 minutes to start loading. `MEMORY` is a folder where it remembers what it last saw.
+In `fuseki-reload.timer`, replace the `[Timer]` part, so it looks every five minutes:
+
+```ini
+[Timer]
+# Look for the first time 5 minutes after the computer starts...
+OnBootSec=5min
+# ...then 5 minutes after each look or reload finishes.
+OnUnitInactiveSec=5min
+```
+
+It waits until the files have stopped changing, so new data takes 5 to 10 minutes to start loading.
 
 ### When another system asks (webhook)
 
@@ -98,14 +147,14 @@ curl -X POST -H "Authorization: Bearer a-long-secret" http://localhost:9000/relo
 ```ini
 [Unit]
 Description=Reload Fuseki when asked
-# Wait for Docker, because the script needs it.
+# The script needs Docker.
+Wants=docker.service
 After=docker.service
-Requires=docker.service
 
 [Service]
 ExecStart=/usr/bin/python3 /opt/fuseki-reload/webhook.py
 # A private file with the RELOAD_TOKEN=... and ADMIN_PASSWORD=... lines.
-EnvironmentFile=/etc/fuseki-webhook.env
+EnvironmentFile=/etc/fuseki-reload.env
 # Start it again if it stops.
 Restart=always
 
@@ -114,7 +163,7 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-Then run `sudo systemctl enable --now fuseki-webhook`.
+Then run `sudo systemctl daemon-reload` and `sudo systemctl enable --now fuseki-webhook`.
 
 ### From your build system
 
@@ -129,6 +178,8 @@ docker rm -f fuseki
 docker rename fuseki-previous fuseki
 docker start fuseki
 ```
+
+If you [run Fuseki with systemd](../../docs/runtime.md#keep-it-running-with-systemd), leave the service on. It looks after whichever container is called `fuseki`, so it works with reloads and with going back.
 
 ## If you can't have any time offline
 

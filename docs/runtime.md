@@ -95,6 +95,62 @@ To learn more, see:
 - [Users, roles and permissions in Shiro](https://shiro.apache.org/configuration.html)
 - [Rules for addresses in Shiro](https://shiro.apache.org/web.html)
 
+## Keep it running with systemd
+
+On a Linux server, systemd can look after Fuseki for you. It starts the server when the computer starts, and brings it back if it crashes.
+
+**1. Create the server** with the [start command](../README.md#1-start-the-server), if you haven't already. The service below looks after the container called `fuseki`.
+
+**2. Create a file** called `/etc/systemd/system/fuseki.service`:
+
+```ini
+[Unit]
+Description=Fuseki server
+# Wait for Docker to start first.
+Wants=docker.service
+After=docker.service
+# Never give up. Normally, systemd stops trying after a few quick failures.
+StartLimitIntervalSec=0
+
+[Service]
+# Start the container and stay attached to it, so systemd notices if it stops.
+ExecStart=/usr/bin/docker start --attach fuseki
+# Give Fuseki up to a minute to finish what it's doing before stopping it.
+ExecStop=/usr/bin/docker stop -t 60 fuseki
+TimeoutStopSec=90
+# If it stops for any reason, wait 10 seconds and start it again.
+Restart=always
+RestartSec=10
+# Java uses this number to say it was asked to stop. It isn't an error.
+SuccessExitStatus=143
+
+[Install]
+# Start when the computer starts.
+WantedBy=multi-user.target
+```
+
+**3. Turn it on:**
+
+```sh
+sudo systemctl daemon-reload
+sudo systemctl enable --now fuseki
+```
+
+From now on, use systemd to stop and start the server. If you use `docker stop`, systemd starts it again after 10 seconds.
+
+| To… | Run |
+| --- | --- |
+| See if it's running | `systemctl status fuseki` |
+| Read its messages | `journalctl -u fuseki` |
+| Stop it | `sudo systemctl stop fuseki` |
+| Start it | `sudo systemctl start fuseki` |
+
+**To change a setting or upgrade,** stop the service and remove the container with `docker rm fuseki`. Run the start command again with your changes, then start the service.
+
+**It can't tell if the server is running but stuck.** `docker ps` shows `unhealthy` if that happens, and `sudo systemctl restart fuseki` restarts it.
+
+To load new data automatically as well, see [Reload data automatically](../examples/reload/README.md). The two work together.
+
 ## Let other computers connect
 
 The start command only accepts connections from your own computer. Before you change that, put a web proxy with HTTPS in front of the server, and check your [Shiro file](#shiro-files).
