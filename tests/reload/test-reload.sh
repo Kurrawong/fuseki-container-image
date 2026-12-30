@@ -14,6 +14,7 @@ cleanup() {
   for pid in $hook $poller; do kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; done
   docker ps -aq --filter "name=^/$NAME" | xargs -r docker rm -f >/dev/null
   docker volume ls -q --filter "name=^$NAME" | xargs -r docker volume rm >/dev/null
+  docker volume rm "x$NAME-reload-other" >/dev/null 2>&1 || true
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -65,9 +66,22 @@ docker rm -f "$NAME" >/dev/null; docker rename "$NAME-previous" "$NAME"; docker 
 for _ in {1..30}; do if serves three; then break; fi; sleep 1; done
 serves three || fail 'could not go back'
 
+# Going back stranded version four. A script killed while loading strands a volume
+# and a container. The next reload clears both, but nothing it didn't make.
+stranded=$NAME-reload-20200101-000000-1
+docker run -d --name "$NAME-loading" -v "$stranded:/fuseki" --entrypoint sleep "$IMAGE" 600 >/dev/null
+docker volume create "x$NAME-reload-other" >/dev/null
+[[ $(volumes) == 4 ]] || fail 'expected live, stranded, killed and original volumes'
+reload || fail 'reload after a killed one failed'; serves four || fail 'wrong data after clearing up'
+[[ $(volumes) == 3 ]] || fail 'left unused volumes behind'
+if docker volume inspect "$stranded" >/dev/null 2>&1; then fail 'kept the stranded volume'; fi
+docker volume inspect "$NAME-mine" "x$NAME-reload-other" >/dev/null || fail "deleted a volume it didn't make"
+docker volume rm "x$NAME-reload-other" >/dev/null
+docker container inspect "$NAME-previous" >/dev/null || fail 'lost the previous version'
+
 # File changes: look once, look again, reload, then do nothing.
 poll() { "$examples/reload-if-changed.sh" > "$tmp/log" 2>&1; }
-write five; poll; serves three || fail 'loaded files that may still be copying'
+write five; poll; serves four || fail 'loaded files that may still be copying'
 poll || fail 'polling reload failed'; serves five || fail 'did not notice a change'
 before=$(docker inspect -f '{{.Id}}' "$NAME"); poll; poll
 [[ $(docker inspect -f '{{.Id}}' "$NAME") == "$before" ]] || fail 'reloaded unchanged files'

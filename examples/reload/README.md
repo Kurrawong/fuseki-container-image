@@ -179,6 +179,8 @@ docker rename fuseki-previous fuseki
 docker start fuseki
 ```
 
+The next reload deletes the version you removed, so your disk doesn't fill up with old copies.
+
 If you [run Fuseki with systemd](../../docs/runtime.md#keep-it-running-with-systemd), leave the service on. It looks after whichever container is called `fuseki`, so it works with reloads and with going back.
 
 ## If you can't have any time offline

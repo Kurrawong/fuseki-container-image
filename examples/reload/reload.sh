@@ -96,6 +96,18 @@ tidy_up() {
 exec 9<"$(realpath "$0")"
 flock 9
 
+# Clear up anything left behind by a reload that was cut short, such as by a power
+# cut, or by going back to the previous version. "Dangling" volumes are ones that
+# no container uses, so the live version and the previous one are safe.
+docker rm -f "$NAME-loading" "$NAME-test" >/dev/null 2>&1 || true
+for volume in $(docker volume ls -q --filter dangling=true); do
+  # Only delete volumes that this script made.
+  if [[ $volume == "$NAME-reload-"* ]]; then
+    echo "Deleting an unused volume from an earlier reload: $volume"
+    docker volume rm "$volume" >/dev/null || echo "Couldn't delete $volume" >&2
+  fi
+done
+
 # Each reload gets its own volume, named after the time, so it can't affect the
 # data that's being served now.
 new_volume=$NAME-reload-$(date +%Y%m%d-%H%M%S)-$$
