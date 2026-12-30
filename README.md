@@ -20,16 +20,6 @@ Open <http://localhost:3030> and sign in with username `admin` and password `adm
 
 **Large or many files:** [load a whole folder](docs/loader.md).
 
-## 3. Ask a question
-
-Open your dataset's **query** page and run this to see ten facts from your data:
-
-```sparql
-SELECT * WHERE {
-  { ?s ?p ?o } UNION { GRAPH ?g { ?s ?p ?o } }
-} LIMIT 10
-```
-
 ## Stop and start
 
 ```sh
