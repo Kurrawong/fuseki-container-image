@@ -21,7 +21,7 @@ For a PR or a scheduled/manual check, the [image workflow](../.github/workflows/
 
 ## Release policy
 
-Only release maintainers need this step. A branch, PR, local build or passing verifier does **not** publish a tag. The [release workflow](../.github/workflows/release.yml) runs on a published GitHub release whose tag must match the built `JENA_VERSION` plus a canonical numeric image revision (e.g. `6.3.0-0`). On success the tag points to **one verified two-architecture index** in GHCR. Use the full version or pin the digest; the workflow creates no `latest`, major or minor aliases and doesn't remove old tags.
+Only release maintainers need this step. A branch, PR, local build or passing verifier does **not** publish a tag. The [release workflow](../.github/workflows/release.yml) runs on a published GitHub release whose tag must match the built `JENA_VERSION` plus a canonical numeric image revision (e.g. `6.4.0-0`). On success the tag points to **one verified two-architecture index** in GHCR. Use the full version or pin the digest; the workflow creates no `latest`, major or minor aliases and doesn't remove old tags.
 
 Both native jobs must pass tag validation, scanning and tests. Each transfers its full tested OCI layout, including BuildKit provenance (two-day artifact retention). Only promotion can write packages. It combines the layouts without rebuilding, copies the images and attestations, and verifies the published index digest. There are no staging tags. Check the **remote workflow result and resulting digest** for a specific tag; neither a checkout nor local tests establish publication or current CVE status.
 

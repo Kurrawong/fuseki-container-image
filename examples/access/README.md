@@ -14,7 +14,7 @@ From `examples/access/` in **Bash** on Linux with local Docker, curl and OpenSSL
 
 ```bash
 SITE=team                      # team | catalogue | editorial
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}  # or your local build
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}  # or your local build
 umask 077
 PRIVATE=$(mktemp -d)           # outside the checkout
 POLICY=$PRIVATE/shiro.ini
@@ -62,4 +62,4 @@ Stop with `docker stop "$ID"`. After `docker start "$ID"`, refresh `BASE=http://
 
 **Before exposing anything:** put HTTPS and a path/method allowlist at the proxy, keep port 3030 unreachable directly, and separate management traffic. [Configuration, access boundaries and official references](reference.md).
 
-**Optional maintainer check — verify all three locally:** `IMAGE=my-local-6.3.0-build ./smoke.sh` (Bash, Docker, curl, jq, OpenSSL). Uses temporary volumes, random loopback ports and real RDF reads/writes; enables the optional dataset-info route to check its policy too.
+**Optional maintainer check — verify all three locally:** `IMAGE=my-local-6.4.0-build ./smoke.sh` (Bash, Docker, curl, jq, OpenSSL). Uses temporary volumes, random loopback ports and real RDF reads/writes; enables the optional dataset-info route to check its policy too.

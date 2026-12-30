@@ -7,7 +7,7 @@ If you're writing a location search, use this [four-address fixture](../testdata
 From the repository root, use Bash, Docker, OpenSSL, jq and curl. Mount the [address configuration](../testdata/config-geosparql.ttl) separately from the RDF input.
 
 ```bash
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
 ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD
 BASE=$(docker volume create)
 site=(-v "$BASE:/fuseki" -v "$PWD/testdata/config-geosparql.ttl:/etc/site/addresses.ttl:ro" -e ASSEMBLER=/etc/site/addresses.ttl)

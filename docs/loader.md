@@ -7,7 +7,7 @@ If you publish RDF from files, use `build` to turn one input snapshot into a per
 From the repository root, use Docker, OpenSSL and curl. This uses the [park sample](../examples/rdf); to load your own files, set `INPUT` to their absolute directory, readable by UID 1000. Set `IMAGE` to a [local build](local-quickstarts.md) if not using the release tag.
 
 ```sh
-IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.3.0-0}
+IMAGE=${IMAGE:-ghcr.io/kurrawong/fuseki:6.4.0-0}
 INPUT=${INPUT:-"$PWD/examples/rdf"}
 BASE=$(docker volume create)
 ADMIN_PASSWORD=$(openssl rand -hex 24) && export ADMIN_PASSWORD

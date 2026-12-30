@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Destructive fixture, NEVER points at a supplied dataset/server. Docker chooses a loopback port.
 set -euo pipefail
-: "${FUSEKI_TEST_IMAGE:?select the local 6.3.0 image}"
+: "${FUSEKI_TEST_IMAGE:?select the local 6.4.0 image}"
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 image=$FUSEKI_TEST_IMAGE
 version=$(docker run --rm --entrypoint riot "$image" --version 2>&1)
-[[ $version == *6.3.0* ]] || { echo "expected Jena 6.3.0: $version" >&2; exit 1; }
+[[ $version == *6.4.0* ]] || { echo "expected Jena 6.4.0: $version" >&2; exit 1; }
 work=$(mktemp -d); blue=$(docker volume create); green=$(docker volume create); vol=$blue; server=''; blue_server=''
 cleanup() {
   if [[ -n $server ]]; then docker logs --tail 50 "$server" >&2; docker rm -f "$server" >/dev/null; fi

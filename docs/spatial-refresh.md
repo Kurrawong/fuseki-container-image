@@ -1,6 +1,6 @@
 # Refresh the spatial index after RDF changes
 
-Use this if you operate a GeoSPARQL service and a geometry was added, moved or deleted after its index was built. **A SPARQL read can see committed RDF that a spatial lookup still misses.** On the Jena 6.3.0 [test fixture](spatial-refresh-reference.md#what-was-measured), restarting with the same saved index reused the stale result. Skip the rebuild for a fresh indexed snapshot whose known answers already match. Ordinary non-spatial RDF queries don't need this procedure.
+Use this if you operate a GeoSPARQL service and a geometry was added, moved or deleted after its index was built. **A SPARQL read can see committed RDF that a spatial lookup still misses.** On the Jena 6.4.0 [test fixture](spatial-refresh-reference.md#what-was-measured), restarting with the same saved index reused the stale result. Skip the rebuild for a fresh indexed snapshot whose known answers already match. Ordinary non-spatial RDF queries don't need this procedure.
 
 ## Check what is stale
 
