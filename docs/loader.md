@@ -105,7 +105,7 @@ Most people won't need these. For on/off options, use `true` or `false`.
 | `SPATIAL_INDEX_FILE` | `geosparql:spatialIndexFile` in your assembler file | Saves the spatial index somewhere else. The server's assembler file must use the same path. |
 | `SRS_URI` | `geosparql:srsUri` in your assembler file, or worked out from the data | The coordinate system for the spatial index. |
 | `STATS` | `true` | Collects statistics that help Fuseki run queries faster. |
-| `STATS_GRAPH` | `combined` | Which data to collect statistics from: `combined` (everything), `default` (the default graph), `union` (all named graphs), or the names of graphs. Separate several with spaces. |
+| `STATS_GRAPH` | `combined` | Which named graphs to collect statistics from, separated by spaces. You can also use `union` (all named graphs), `default` (only the default graph) or `combined` (both). |
 
 **Messages**
 
