@@ -6,7 +6,7 @@ Queries stop briefly during the switch. Any edits made online are lost at the ne
 
 ## Install
 
-You need a Linux server with systemd, Docker (not rootless), Python 3.11 or newer and OpenSSL. Allow about 5 GB of memory, and disk space for three copies of your data.
+You need a Linux server with systemd, Docker (not rootless), Python 3.11 or newer and OpenSSL. Allow enough disk space for three copies of your data.
 
 **To try it with sample data,** run this from this folder:
 
