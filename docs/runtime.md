@@ -90,6 +90,7 @@ A Shiro file says who can sign in and which addresses they can use. It's named a
 
 To learn more, see:
 
+- [Combining Shiro with rules in the assembler file](../examples/access/README.md#control-access-in-the-assembler-file), for people, endpoints or named graphs
 - [Fuseki security](https://jena.apache.org/documentation/fuseki2/fuseki-security.html)
 - [Users, roles and permissions in Shiro](https://shiro.apache.org/configuration.html)
 - [Rules for addresses in Shiro](https://shiro.apache.org/web.html)

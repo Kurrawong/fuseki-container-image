@@ -48,6 +48,97 @@ curl -i "http://localhost:3030/team/query?query=ASK%7B%7D"
 
 Also check that people **can't** do things they shouldn't, such as a reader editing.
 
+## Control access in the assembler file
+
+Shiro decides who can use each **address**. The assembler file can also say which **people** can use a dataset, an endpoint or a named graph.
+
+**Both have to say yes:**
+
+1. **Shiro** checks the password and the address.
+2. **The assembler file** checks the person's username against its own lists.
+
+The assembler lists use Shiro **usernames**, not roles. Nobody gets in automatically, **not even `admin`**, so list everyone who needs access.
+
+### A whole dataset
+
+Only Alice and Bob can use this dataset:
+
+```turtle
+<#service> a fuseki:Service ;
+    fuseki:name "library" ;
+    fuseki:allowedUsers "alice", "bob" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:dataset <#database> .
+```
+
+Use `"*"` to allow anyone who has signed in.
+
+### One endpoint
+
+Alice and Bob can both read, but only Alice can edit:
+
+```turtle
+<#service> a fuseki:Service ;
+    fuseki:name "library" ;
+    fuseki:allowedUsers "alice", "bob" ;
+    fuseki:endpoint [ fuseki:operation fuseki:query ; fuseki:name "query" ] ;
+    fuseki:endpoint [
+        fuseki:operation fuseki:update ;
+        fuseki:name "update" ;
+        fuseki:allowedUsers "alice"
+    ] ;
+    fuseki:dataset <#database> .
+```
+
+### Named graphs
+
+List the graphs each person can see. Everything else is hidden from them, including the default graph:
+
+```turtle
+<#filtered> a access:AccessControlledDataset ;
+    access:dataset <#database> ;
+    access:registry <#graphs> .
+
+<#graphs> a access:SecurityRegistry ;
+    access:entry ( "alice" <https://example.org/public> <https://example.org/staff> ) ;
+    access:entry ( "bob" <https://example.org/public> ) .
+```
+
+Then point your service at `<#filtered>` instead of `<#database>`. Add `PREFIX access: <http://jena.apache.org/access#>` at the top of the file.
+
+To show someone the default graph, add `<urn:x-arq:DefaultGraph>` to their list. **This only works for reading.** To edit the data, add a second service that uses `<#database>` directly. Anyone who can use that service can change every graph.
+
+### Try it
+
+The [library example](library/) puts this together. Its Shiro file lets any `member` reach the two addresses, and its assembler file does the rest:
+
+| Person | Shiro role | `/library/query` | `/library-edit/update` |
+| --- | --- | --- | --- |
+| Alice | `member` | Sees the public and staff graphs | Can edit |
+| Bob | `member` | Sees only the public graph | Blocked |
+| Carol | `member` | Blocked: not in the assembler file | Blocked |
+| Not signed in | – | Blocked by Shiro | Blocked by Shiro |
+
+Run it like the [team example](#use-an-example), copying `library` instead of `team`. Add `alice`, `bob` and `carol` as members, and use a new volume.
+
+To load files into it, use this instead of `ASSEMBLER`, because `build` can't read an assembler file with graph rules:
+
+```sh
+docker run --rm \
+  -v fuseki-library:/fuseki \
+  -v /path/to/your/files:/rdf:ro \
+  -e DATASET=/fuseki/databases/library \
+  ghcr.io/kurrawong/fuseki:6.4.0-0 build
+```
+
+**Before you rely on it:**
+
+- Sign in as each person and check what they **can't** see.
+- We haven't tested graph rules with text or spatial search. A search could show things from hidden graphs.
+- If a mistake would be serious, put the private data in a separate dataset instead.
+
+See Jena's [data access control guide](https://jena.apache.org/documentation/fuseki2/fuseki-data-access-control.html) for more. Its password settings don't apply here, because Shiro handles signing in.
+
 ## Hash the passwords
 
 A hash lets the server check a password without the file showing what it is. This carries on from the team example above.
@@ -98,5 +189,5 @@ We don't have a tested example for these yet.
 
 - **To rename the dataset,** replace every `team` in **both** files with your own name.
 - **Addresses:** `/team/query` reads and `/team/update` edits. The other examples follow the same pattern.
-- **These rules cover a whole dataset.** To keep some data private, put it in a separate dataset.
+- **Shiro rules cover a whole address.** To hide some graphs from some people, see [Control access in the assembler file](#control-access-in-the-assembler-file).
 - **Before going public,** use HTTPS and don't expose port 3030 directly. See [Settings](../../docs/runtime.md#let-other-computers-connect).
