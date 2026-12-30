@@ -18,7 +18,7 @@ Set these when you create the server, with `-e NAME=value` before the image name
 | `JAVA_OPTS` | Memory for the server, such as `-Xmx4g`. By default it uses half the available memory, up to 4 GB. |
 | `JVM_ARGS` | The same, for [loading files](loader.md). It applies to each file being checked at once. |
 | `ASSEMBLER` | Path, inside the container, to your own [assembler file](#assembler-files). |
-| `FUSEKI_DATASET_INFO=true` | Adds an admin page showing [how each dataset was built](#see-how-a-dataset-was-built). Off by default. |
+| `FUSEKI_DATASET_INFO=true` | Adds an admin page showing [what was loaded into each dataset](loader.md#see-what-was-loaded), and how. Off by default. |
 
 ## Assembler files
 
@@ -94,20 +94,6 @@ To learn more, see:
 - [Fuseki security](https://jena.apache.org/documentation/fuseki2/fuseki-security.html)
 - [Users, roles and permissions in Shiro](https://shiro.apache.org/configuration.html)
 - [Rules for addresses in Shiro](https://shiro.apache.org/web.html)
-
-## See how a dataset was built
-
-Set `FUSEKI_DATASET_INFO=true` to add a page showing how each dataset was [loaded](loader.md) and how it's running now. Only the admin can see it. It shows:
-
-- **When it was loaded**, and with which version of Jena.
-- **The files:** how many, their total size, and the name, size, format and checksum of up to 32 of them. Use a checksum to check whether you have the exact same file.
-- **How it was loaded:** the options used, the named graph, and any text or spatial indexes.
-- **Index rebuilds** and other maintenance since then.
-- **Right now:** whether it's accepting requests, how many are running, and its endpoints.
-
-To open it, sign in as `admin`, find your dataset in the list and click **provenance**. The button only appears for data loaded with `build`. For other datasets, go to `http://localhost:3030/$/dataset-info`, which shows only how they're running now.
-
-The page doesn't track edits made after loading.
 
 ## Let other computers connect
 

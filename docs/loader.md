@@ -80,6 +80,36 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
 
 The old data stays in `fuseki-data` until you delete it. To do this automatically, see [Reload data automatically](../examples/reload/README.md).
 
+## See what was loaded
+
+Every load keeps a record of what went into the dataset. The server can show it on a web page, which is handy for checking which files you're serving and when they were loaded.
+
+**1. Turn the page on** by adding `-e FUSEKI_DATASET_INFO=true` when you start the **server**. The load command doesn't need it, and it works for data you've already loaded. If the server is already running, replace it. Your data is safe in the volume:
+
+```sh
+docker rm -f fuseki
+docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
+  -v fuseki-data:/fuseki \
+  -e FUSEKI_DATASET_INFO=true \
+  ghcr.io/kurrawong/fuseki:6.4.0-0
+```
+
+If you use your own volume name, password or assembler file, include those too.
+
+**2. Open <http://localhost:3030>** and sign in as `admin`. Nobody else can see the page.
+
+**3. Click "provenance"** next to your dataset. The page shows:
+
+- **When it was loaded** (`utc`), and with which version of Jena.
+- **The files** (`inputs`): how many, and their total size. Click a file to see its size, format and checksum. You can compare checksums to tell whether two files are exactly the same. It lists up to 32 files.
+- **How it was loaded:** the options used, the named graph, and any text or spatial indexes.
+- **Recorded maintenance:** index rebuilds and similar jobs since then.
+- **Live dataset details:** whether it's accepting requests, how many are running, and its endpoints.
+
+It doesn't track edits made after loading.
+
+**No button?** It only appears for data loaded with the `build` command, not files added on the web page. For those, <http://localhost:3030/$/dataset-info> still shows the live details.
+
 ## If it fails
 
 Look for `reason` in the last message:
