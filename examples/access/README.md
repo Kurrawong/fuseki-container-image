@@ -214,7 +214,7 @@ If you have more than a few people, you may not want to keep passwords in a file
 | --- | --- | --- |
 | Active Directory | Organisations using Microsoft accounts on their own servers | Shiro can check passwords and turn AD groups into roles, such as `member`. See [ActiveDirectoryRealm](https://shiro.apache.org/static/current/apidocs/org/apache/shiro/realm/activedirectory/ActiveDirectoryRealm.html). |
 | LDAP | Other company directories | Shiro can check passwords, but **doesn't get roles from LDAP by itself**. The rules in these examples need roles, so you'd have to add some Java code. See [DefaultLdapRealm](https://shiro.apache.org/static/current/apidocs/org/apache/shiro/realm/ldap/DefaultLdapRealm.html). |
-| Sign-in proxy | Single sign-on, such as Microsoft Entra ID, Google or Okta | A proxy such as [OAuth2 Proxy](https://oauth2-proxy.github.io/oauth2-proxy/) handles signing in before anyone reaches Fuseki. Fuseki doesn't know who each person is, so the proxy has to decide who can reach which addresses. |
+| Sign-in proxy | Single sign-on, such as Microsoft Entra ID, Google or Okta | A proxy handles signing in before anyone reaches Fuseki. Fuseki doesn't know who each person is, so the proxy has to decide who can reach which addresses. |
 
 Active Directory and LDAP support is already in the image. You set it up under `[main]` in `shiro.ini`. Shiro calls each source of users a "realm"; see its [realms guide](https://shiro.apache.org/realm.html). Use an encrypted `ldaps://` connection.
 
