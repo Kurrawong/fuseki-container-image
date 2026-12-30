@@ -1,0 +1,38 @@
+# Fuseki, with Prometheus to collect its metrics and Grafana to draw charts.
+# See ../../docs/metrics.md.
+name: fuseki-metrics
+
+services:
+  fuseki:
+    image: ghcr.io/kurrawong/fuseki:6.4.0-0
+    ports: ["127.0.0.1:3030:3030"]
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+    volumes:
+      - fuseki-data:/fuseki
+      # Adds a user that can only read metrics.
+      - ./shiro.ini:/opt/fuseki/shiro.ini:ro
+
+  # Asks Fuseki for its metrics every 15 seconds, and remembers them.
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    ports: ["127.0.0.1:9090:9090"]
+    volumes:
+      - prometheus-data:/prometheus
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+
+  # Draws charts from what Prometheus remembers.
+  grafana:
+    image: grafana/grafana:13.3.2
+    ports: ["127.0.0.1:3000:3000"]
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana-datasource.yml:/etc/grafana/provisioning/datasources/fuseki.yml:ro
+      - ./grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/fuseki.yml:ro
+      - ./dashboard.json:/etc/grafana/dashboards/fuseki.json:ro
+
+volumes:
+  fuseki-data:
+  prometheus-data:
+  grafana-data:

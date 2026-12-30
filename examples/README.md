@@ -25,3 +25,4 @@ To stop, run `docker compose down`. Your data is kept. To **delete the data** an
 
 - [Let other people in](access/README.md)
 - [Reload data automatically](reload/README.md)
+- [Watch the server with charts and alerts](../docs/metrics.md)

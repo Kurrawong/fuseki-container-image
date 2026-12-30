@@ -40,6 +40,7 @@ Your data is kept in the `fuseki-data` volume, even if you remove the container.
 | Use Docker Compose | [Compose example](examples/README.md) |
 | Use Podman instead of Docker | [Podman notes](docs/podman.md) |
 | Let other people in | [Access rules](examples/access/README.md) |
+| See how the server is doing, with charts and alerts | [Metrics](docs/metrics.md) |
 | Reload data automatically | [Automatic reloads](examples/reload/README.md) |
 | Upgrade (6.4.0 has important security fixes) | [6.4.0-0 release notes](docs/releases/6.4.0-0.md) |
 | Work on this image | [For maintainers](docs/ci.md) |

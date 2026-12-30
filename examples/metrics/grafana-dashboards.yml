@@ -1,0 +1,7 @@
+# Tells Grafana to load dashboard.json when it starts.
+apiVersion: 1
+providers:
+  - name: Fuseki
+    type: file
+    options:
+      path: /etc/grafana/dashboards
