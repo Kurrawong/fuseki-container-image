@@ -1,6 +1,6 @@
 # Docker Compose example
 
-This loads a folder of RDF files and serves them, with word and location search. It uses [compose.yaml](compose.yaml) and the settings in [config.ttl](config.ttl). Run everything from this folder (`examples`).
+This loads a folder of RDF files and serves them, with word and location search. It uses [compose.yaml](compose.yaml) and the [assembler file](../docs/runtime.md#assembler-files) [config.ttl](config.ttl). Run everything from this folder (`examples`).
 
 **1. Choose your files.** Skip this to try the small [sample](rdf/).
 

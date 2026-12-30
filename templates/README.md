@@ -1,6 +1,6 @@
 # Dataset templates
 
-Use a template to set up a dataset you can edit and search by words or location.
+These are ready-made [assembler files](../docs/runtime.md#assembler-files): they tell Fuseki how to set up a dataset. Use one for a dataset you can edit and search by words or location.
 
 | What you need | Template |
 | --- | --- |
@@ -26,7 +26,7 @@ docker run -d --name fuseki -p 127.0.0.1:3030:3030 \
 
 **Put it in a named graph.** With these templates, normal queries only look in named graphs. When you upload a file, fill in the graph name, such as `https://example.org/my-graph`.
 
-To [load a folder](../docs/loader.md) instead, do it before step 2, using the same volume and settings file:
+To [load a folder](../docs/loader.md) instead, do it before step 2, using the same volume and `config.ttl`:
 
 ```sh
 docker run --rm \

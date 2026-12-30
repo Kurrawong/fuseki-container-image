@@ -22,7 +22,7 @@ sudo INPUT=/path/to/your/files \
   ./install.sh
 ```
 
-To use your own [settings file](../../templates/README.md), add `CONFIG=/path/to/config.ttl` and `SERVICE=your-dataset-name`.
+To use your own [assembler file](../../docs/runtime.md#assembler-files), add `CONFIG=/path/to/config.ttl` and `SERVICE=your-dataset-name`.
 
 **Check it:** `systemctl status fuseki-serve` should say `active`. The server is at <http://localhost:3030>, and the admin password is in `/etc/fuseki-site/site.env`.
 

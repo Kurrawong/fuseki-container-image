@@ -64,7 +64,7 @@ Add these before the image name, for example `-e BAD_INPUTS=skip`.
 | --- | --- |
 | `BAD_INPUTS=skip` | Skips files with mistakes instead of stopping. The skipped files are listed in `/fuseki/input-rejections-….jsonl`. |
 | `GRAPH=https://example.org/my-graph` | Puts plain triples (such as Turtle) in this named graph. |
-| `ASSEMBLER=/config.ttl` | Uses your own [settings file](../templates/README.md). |
+| `ASSEMBLER=/config.ttl` | Uses your own [assembler file](runtime.md#assembler-files). |
 | `THREADS=2` | How many files to check at once. Use fewer if you run out of memory. |
 | `USE_XLOADER=true` | Uses a different loader that may suit very large data. |
 | `SKIP_LOAD=true` | Loads nothing, and only rebuilds search indexes and statistics. |

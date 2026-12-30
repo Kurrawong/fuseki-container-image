@@ -1,5 +1,16 @@
 # Settings
 
+There are two places to change settings:
+
+| To change | Use |
+| --- | --- |
+| Password, memory, optional features | [Docker settings](#docker-settings) |
+| Dataset names, where data is kept, what each dataset can do, word and location search, query time limit | An [assembler file](#assembler-files) |
+
+Who can use the server is set separately, in [access rules](../examples/access/README.md).
+
+## Docker settings
+
 Set these when you create the server, with `-e NAME=value` before the image name. To change one later, remove the container with `docker rm -f fuseki` and run the [start command](../README.md#1-start-the-server) again. Your data is safe in its volume.
 
 | Setting | What it does |
@@ -7,14 +18,56 @@ Set these when you create the server, with `-e NAME=value` before the image name
 | `ADMIN_PASSWORD` | The admin password. **It's `admin` if you don't set it.** It can't contain commas. |
 | `JAVA_OPTS` | Memory for the server, such as `-Xmx4g`. By default it uses half the available memory, up to 4 GB. |
 | `JVM_ARGS` | The same, for [loading files](loader.md). It applies to each file being checked at once. |
-| `ASSEMBLER` | Path to your own [settings file](../templates/README.md) inside the container. |
+| `ASSEMBLER` | Path, inside the container, to your own [assembler file](#assembler-files). |
 | `FUSEKI_DATASET_INFO=true` | Adds an admin page showing [how each dataset was built](#see-how-a-dataset-was-built). Off by default. |
+
+## Assembler files
+
+An assembler file tells Fuseki which datasets to serve and how to set them up. It's written in Turtle, like RDF data, and usually ends in `.ttl`.
+
+**You may not need one.** When you create a dataset on the web page or [load a folder](loader.md), its setup is saved for you.
+
+**The bundled file.** The image comes with one at `/fuseki/config.ttl`. It doesn't set up any datasets. It's there for settings that apply to the whole server, and the only one it sets is the [query time limit](#query-time-limit).
+
+**Write your own** if you want word or location search, or to choose exactly what a dataset can do. Start from one of these:
+
+- [Dataset templates](../templates/README.md): editable datasets, with or without search. They also show how to run the server with your file.
+- [Compose example](../examples/config.ttl): a read-only dataset with search.
+- [Access examples](../examples/access/README.md): separate addresses for reading and editing.
+
+When you set `ASSEMBLER`, your file is used **instead of** the bundled one. Datasets you created on the web page still work, but don't use the same name twice.
+
+To learn more, see the Jena guides:
+
+- [Configuring Fuseki](https://jena.apache.org/documentation/fuseki2/fuseki-configuration.html)
+- [What a dataset's addresses can do](https://jena.apache.org/documentation/fuseki2/fuseki-config-endpoint.html)
+- [Word search](https://jena.apache.org/documentation/query/text-query.html) and [location search](https://jena.apache.org/documentation/geosparql/geosparql-fuseki.html)
+- [How assembler files work](https://jena.apache.org/documentation/assembler/assembler-howto.html)
 
 ## Query time limit
 
-Queries stop after 30 seconds. To change that, edit `/fuseki/config.ttl` in the volume and restart the server. If you use your own settings file, set the limit there instead.
+With the bundled file, queries stop after 30 seconds. To change that, copy the file out of the container:
 
-If you upgraded from 6.2, this file is ignored until you turn it on:
+```sh
+docker cp fuseki:/fuseki/config.ttl config.ttl
+```
+
+Change `30000` (it's in milliseconds), then copy it back and restart:
+
+```sh
+docker cp config.ttl fuseki:/fuseki/config.ttl
+docker restart fuseki
+```
+
+**If you use your own assembler file,** there's no limit unless you add one. The templates don't have one. To add it, replace the `fuseki:Server` line with:
+
+```turtle
+PREFIX ja: <http://jena.hpl.hp.com/2005/11/Assembler#>
+[] a fuseki:Server ;
+  ja:context [ ja:cxtName "arq:queryTimeout" ; ja:cxtValue "30000" ] .
+```
+
+**If you upgraded from 6.2,** the bundled file is ignored until you turn it on:
 
 ```sh
 docker exec fuseki touch /fuseki/.apply-config-ttl
