@@ -67,7 +67,6 @@ Add these before the image name, for example `-e BAD_INPUTS=skip`.
 | `ASSEMBLER=/config.ttl` | Uses your own [settings file](../templates/README.md). |
 | `THREADS=2` | How many files to check at once. Use fewer if you run out of memory. |
 | `USE_XLOADER=true` | Uses a different loader that may suit very large data. |
-| `COMPRESS=true` | Also saves a compressed copy of the data as `export.nq.gz`. |
 | `SKIP_LOAD=true` | Loads nothing, and only rebuilds search indexes and statistics. |
 
 Less common options are in the [loader's source](../docker/loader/build.py).
