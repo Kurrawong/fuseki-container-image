@@ -8,7 +8,7 @@ By default, only `admin` can use the server. These examples let in others:
 | [editorial](editorial/) | `reader` and `writer` | `writer` |
 | [catalogue](catalogue/) | Anyone, no password | Nobody |
 
-In all three, only `admin` can manage the server. Each has two files: `site.ttl` sets up the dataset, and `shiro.ini` says who can use it.
+In all three, only `admin` can manage the server. Each has two files: `site.ttl` sets up the dataset, and `shiro.ini` says who can use it. See [Shiro files](../../docs/runtime.md#shiro-files) for how these work.
 
 ## Use an example
 

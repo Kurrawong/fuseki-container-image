@@ -1,13 +1,12 @@
 # Settings
 
-There are two places to change settings:
+There are three places to change settings:
 
 | To change | Use |
 | --- | --- |
 | Password, memory, optional features | [Docker settings](#docker-settings) |
 | Dataset names, where data is kept, what each dataset can do, text and location search, query time limit | An [assembler file](#assembler-files) |
-
-Who can use the server is set separately, in [access rules](../examples/access/README.md).
+| Who can sign in, and what they can do | A [Shiro file](#shiro-files) |
 
 ## Docker settings
 
@@ -74,6 +73,26 @@ docker exec fuseki touch /fuseki/.apply-config-ttl
 docker restart fuseki
 ```
 
+## Shiro files
+
+A Shiro file says who can sign in and which addresses they can use. It's named after [Apache Shiro](https://shiro.apache.org/), the security tool built into Fuseki, and is usually called `shiro.ini`.
+
+**You may not need your own.** If you're the only person using the server, just set `ADMIN_PASSWORD`.
+
+**The bundled file.** The image comes with [one](../docker/shiro.ini) at `/opt/fuseki/shiro.ini`, so your data is protected from the start. It has one user, `admin`, who can do everything. Nobody else can do anything, except use the health check at `/$/ping`. Its password comes from `ADMIN_PASSWORD`.
+
+**Write your own** if you want to add people, let anyone read your data, or let some people read but not edit. Start from one of the [access examples](../examples/access/README.md), which also show how to run the server with your file.
+
+- **Your file replaces the bundled one,** so include an admin user.
+- **`ADMIN_PASSWORD` only works if your file uses it.** Write `admin = ${ADMIN_PASSWORD}, admin` under `[users]`, or put a password there directly.
+- **Don't edit `/fuseki/shiro.ini`.** That's a copy, and it's replaced every time the server starts.
+
+To learn more, see:
+
+- [Fuseki security](https://jena.apache.org/documentation/fuseki2/fuseki-security.html)
+- [Users, roles and permissions in Shiro](https://shiro.apache.org/configuration.html)
+- [Rules for addresses in Shiro](https://shiro.apache.org/web.html)
+
 ## See how a dataset was built
 
 Set `FUSEKI_DATASET_INFO=true` to add a page showing how each dataset was [loaded](loader.md) and how it's running now. Only the admin can see it. It shows:
@@ -90,7 +109,7 @@ The page doesn't track edits made after loading.
 
 ## Let other computers connect
 
-The start command only accepts connections from your own computer. Before you change that, put a web proxy with HTTPS in front of the server, and check your [access rules](../examples/access/README.md).
+The start command only accepts connections from your own computer. Before you change that, put a web proxy with HTTPS in front of the server, and check your [Shiro file](#shiro-files).
 
 ## Other commands
 
